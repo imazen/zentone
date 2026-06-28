@@ -1,4 +1,4 @@
-# zentone ![CI](https://img.shields.io/github/actions/workflow/status/imazen/zentone/ci.yml?style=flat-square&label=CI) ![crates.io](https://img.shields.io/crates/v/zentone?style=flat-square) ![lib.rs](https://img.shields.io/crates/v/zentone?style=flat-square&label=lib.rs&color=blue) ![docs.rs](https://img.shields.io/docsrs/zentone?style=flat-square) ![MSRV](https://img.shields.io/crates/msrv/zentone?style=flat-square) ![license](https://img.shields.io/crates/l/zentone?style=flat-square)
+# zentone [![CI](https://img.shields.io/github/actions/workflow/status/imazen/zentone/ci.yml?style=flat-square&label=CI)](https://github.com/imazen/zentone/actions/workflows/ci.yml) [![crates.io](https://img.shields.io/crates/v/zentone?style=flat-square)](https://crates.io/crates/zentone) [![lib.rs](https://img.shields.io/crates/v/zentone?style=flat-square&label=lib.rs&color=blue)](https://lib.rs/crates/zentone) [![docs.rs](https://img.shields.io/docsrs/zentone?style=flat-square)](https://docs.rs/zentone) [![MSRV](https://img.shields.io/badge/MSRV-1.89-blue?style=flat-square)](https://doc.rust-lang.org/cargo/reference/manifest.html#the-rust-version-field) [![license](https://img.shields.io/badge/license-AGPL--3.0%20%2F%20Commercial-blue?style=flat-square)](#license)
 
 HDR to SDR tone mapping curves in safe Rust. Classical curves (Hable, Narkowicz, ACES, AgX, Möbius), ITU-R BT.2408 / BT.2446 Methods B and C, the darktable/Blender filmic spline, and an ISO 21496-1 / Apple Ultra HDR gain-map splitter. The production-best HDR→SDR curve from the 2026-06-22 audited shootout — BT.2446 Method A — graduated to [`zenpixels-convert`](https://lib.rs/crates/zenpixels-convert), where it composes into a one-call `HdrToSdr` pipeline with primary conversion and OKLch soft compression; the deprecated Reinhard family in `curves` is queued for removal in the next breaking release.
 
@@ -6,14 +6,14 @@ zentone is a **curve library**, not a color pipeline. It expects linear-light f3
 
 > **Active development as of June 2026.** Public APIs may rename or reorganize through the next few minor releases; anything under the `experimental` feature is explicitly unstable and may change without semver bumps. Pin minor versions and read `CHANGELOG.md` before upgrading. The 0.2.0 release relocated `Bt2446A` (the production-best HDR→SDR curve per the 2026-06-22 shootout) to [`zenpixels-convert`](https://lib.rs/crates/zenpixels-convert), removed the bundled `HdrToSdr` wrapper in favor of the convert crate's richer pipeline (primary conversion + OKLch soft compression), and deprecated the channel-independent Reinhard family.
 
+## Quick start
+
 ```toml
 [dependencies]
-zentone = "0.1"
+zentone = "0.2"
 ```
 
 Or `cargo add zentone`. `std` and `avx512` are on by default; build with `--no-default-features` for `no_std`, and add `experimental` for the adaptive/streaming tonemappers.
-
-## Getting started
 
 A per-pixel curve, no setup:
 
@@ -76,7 +76,7 @@ The splitter emits raw f32 log2 gain; u8 quantization and gamma encoding are the
 
 | Family | Members |
 |---|---|
-| Stateless `ToneMapCurve` | `Narkowicz`, `HableFilmic`, `AcesAp1`, `Agx(AgxLook::{Default, Punchy, Golden})`, `Bt2390 { source_peak, target_peak }`, `Mobius { source_peak, knee }` (libplacebo's `mobius()`), `Clamp`. (`Reinhard`, `ExtendedReinhard`, `ReinhardJodie`, `TunedReinhard` are `#[deprecated]` — superseded by `zenpixels_convert::hdr::Bt2446A` per the 2026-06-22 shootout; queued for removal.) |
+| Stateless `ToneMapCurve` | `Narkowicz`, `HableFilmic`, `AcesAp1`, `Agx(AgxLook::{Default, Punchy, Golden})`, `Bt2390 { source_peak, target_peak }`, `Mobius { source_peak, knee }` (libplacebo's `mobius()`), `Clamp`. (The channel-independent `Reinhard`, `ExtendedReinhard`, `ReinhardJodie`, and `TunedReinhard` variants stay public for one more release but are queued for removal — they dispatch through the `#[deprecated]` + `#[doc(hidden)]` free functions `curves::reinhard_simple` / `reinhard_extended` / `reinhard_jodie`, superseded by `zenpixels_convert::hdr::Bt2446A` per the 2026-06-22 shootout.) |
 | ITU broadcast standards | `Bt2408Tonemapper` (BT.2408 Annex 5 PQ-domain Hermite, YRGB or MaxRGB), `Bt2446B` / `Bt2446C` (BT.2446 Methods B and C). Method A lives in [`zenpixels_convert::hdr::Bt2446A`](https://lib.rs/crates/zenpixels-convert) — the canonical home for the production-best HDR→SDR curve. |
 | Filmic spline | `CompiledFilmicSpline` + `FilmicSplineConfig` (darktable/Blender rational spline with toe/linear/shoulder regions and per-pixel highlight desaturation) |
 | Luma curves for the splitter | `Bt2408Yrgb`, `ExtendedReinhardLuma`, `HableFilmic` (also re-exported as a stateless `ToneMapCurve` variant), and any `Bt2446{B,C}` / `CompiledFilmicSpline` (they implement `LumaToneMap` directly) |
@@ -126,9 +126,108 @@ Curves that claim a standard name are validated against their reference implemen
 ## Links
 
 - Documentation: <https://docs.rs/zentone>
-- Changelog: [`CHANGELOG.md`](CHANGELOG.md)
+- Changelog: [`CHANGELOG.md`](https://github.com/imazen/zentone/blob/main/CHANGELOG.md)
 - Repository: <https://github.com/imazen/zentone>
+
+<!-- crates.io:skip-start -->
+## Benchmarks
+
+Microbenchmarks live in [`benches/`](https://github.com/imazen/zentone/tree/main/benches) (zenbench, criterion-compatible harness). Run them **without** `-C target-cpu=native` so the numbers reflect the runtime SIMD dispatch that ships:
+
+```sh
+cargo bench --bench tonemap_bench
+cargo bench --bench pipeline_bench --features experimental
+```
+
+The curve set is empirically grounded. The 2026-06-22 audited HDR→SDR shootout — 76 gain-mapped imazen-26 samples × 20 curves × 4 peak-measurement methods, scored with ΔE2000 mean + per-image percentiles + OKLab Euclidean ΔE against the producer SDR base — is what crowned BT.2446 Method A as the production-best curve and drove the 0.2.0 Reinhard deprecation. Methodology and results are committed and reproducible from the file:
+
+- [`shootout_2026-06-22_findings_v2.md`](https://github.com/imazen/zentone/blob/main/benchmarks/shootout_2026-06-22_findings_v2.md) — tail-aware HDR→SDR curve comparison
+- [`softcompress_knee_findings_2026-06-23.md`](https://github.com/imazen/zentone/blob/main/benchmarks/softcompress_knee_findings_2026-06-23.md) — SoftCompress knee-default calibration sweep
+- [`bt2446a_throughput_2026-06-20.md`](https://github.com/imazen/zentone/blob/main/benchmarks/bt2446a_throughput_2026-06-20.md) — SIMD strip-kernel throughput pass
+<!-- crates.io:skip-end -->
 
 ## License
 
-`AGPL-3.0-only OR LicenseRef-Imazen-Commercial`. Use under AGPL-3.0 (see [`LICENSE-AGPL3`](LICENSE-AGPL3)) or a commercial license from Imazen (see [`LICENSE-COMMERCIAL`](LICENSE-COMMERCIAL)).
+`AGPL-3.0-only OR LicenseRef-Imazen-Commercial`. Use under AGPL-3.0 (see [`LICENSE-AGPL3`](https://github.com/imazen/zentone/blob/main/LICENSE-AGPL3)) or a commercial license from Imazen (see [`LICENSE-COMMERCIAL`](https://github.com/imazen/zentone/blob/main/LICENSE-COMMERCIAL)).
+
+## Image tech I maintain
+
+| | |
+|:--|:--|
+| **Codecs** ¹ | [zenjpeg] · [zenpng] · [zenwebp] · [zengif] · [zenavif] · [zenjxl] · [zenbitmaps] · [heic] · [zentiff] · [zenpdf] · [zensvg] · [zenjp2] · [zenraw] · [ultrahdr] |
+| Codec internals | [zenjxl-decoder] · [jxl-encoder] · [zenrav1e] · [rav1d-safe] · [zenavif-parse] · [zenavif-serialize] |
+| Compression | [zenflate] · [zenzop] · [zenzstd] |
+| Processing | [zenresize] · [zenquant] · [zenblend] · [zenfilters] · [zensally] · **zentone** |
+| Pixels & color | [zenpixels] · [zenpixels-convert] · [linear-srgb] · [garb] |
+| Pipeline & framework | [zenpipe] · [zencodec] · [zencodecs] · [zenlayout] · [zennode] · [zenwasm] · [zentract] |
+| Metrics | [zensim] · [fast-ssim2] · [butteraugli] · [zenmetrics] · [resamplescope-rs] |
+| Pickers & ML | [zenanalyze] · [zenpredict] · [zenpicker] |
+| Products | [Imageflow] image engine ([.NET][imageflow-dotnet] · [Node][imageflow-node] · [Go][imageflow-go]) · [Imageflow Server] · [ImageResizer] (C#) |
+
+<sub>¹ pure-Rust, `#![forbid(unsafe_code)]` codecs, as of 2026</sub>
+
+### General Rust awesomeness
+
+[zenbench] · [archmage] · [magetypes] · [enough] · [whereat] · [cargo-copter]
+
+[Open source](https://www.imazen.io/open-source) · [@imazen](https://github.com/imazen) · [@lilith](https://github.com/lilith) · [lib.rs/~lilith](https://lib.rs/~lilith)
+
+[zenjpeg]: https://github.com/imazen/zenjpeg
+[zenpng]: https://github.com/imazen/zenpng
+[zenwebp]: https://github.com/imazen/zenwebp
+[zengif]: https://github.com/imazen/zengif
+[zenavif]: https://github.com/imazen/zenavif
+[zenjxl]: https://github.com/imazen/zenjxl
+[zenbitmaps]: https://github.com/imazen/zenbitmaps
+[heic]: https://github.com/imazen/heic
+[zentiff]: https://github.com/imazen/zentiff
+[zenpdf]: https://github.com/imazen/zenpdf
+[zensvg]: https://github.com/imazen/zenextras
+[zenjp2]: https://github.com/imazen/zenextras
+[zenraw]: https://github.com/imazen/zenraw
+[ultrahdr]: https://github.com/imazen/ultrahdr
+[zenjxl-decoder]: https://github.com/imazen/zenjxl-decoder
+[jxl-encoder]: https://github.com/imazen/jxl-encoder
+[zenrav1e]: https://github.com/imazen/zenrav1e
+[rav1d-safe]: https://github.com/imazen/rav1d-safe
+[zenavif-parse]: https://github.com/imazen/zenavif-parse
+[zenavif-serialize]: https://github.com/imazen/zenavif-serialize
+[zenflate]: https://github.com/imazen/zenflate
+[zenzop]: https://github.com/imazen/zenzop
+[zenzstd]: https://github.com/imazen/zenzstd
+[zenresize]: https://github.com/imazen/zenresize
+[zenquant]: https://github.com/imazen/zenquant
+[zenblend]: https://github.com/imazen/zenblend
+[zenfilters]: https://github.com/imazen/zenfilters
+[zensally]: https://github.com/imazen/zensally
+[zenpixels]: https://github.com/imazen/zenpixels
+[zenpixels-convert]: https://github.com/imazen/zenpixels
+[linear-srgb]: https://github.com/imazen/linear-srgb
+[garb]: https://github.com/imazen/garb
+[zenpipe]: https://github.com/imazen/zenpipe
+[zencodec]: https://github.com/imazen/zencodec
+[zencodecs]: https://github.com/imazen/zencodecs
+[zenlayout]: https://github.com/imazen/zenlayout
+[zennode]: https://github.com/imazen/zennode
+[zenwasm]: https://github.com/imazen/zenwasm
+[zentract]: https://github.com/imazen/zentract
+[zensim]: https://github.com/imazen/zensim
+[fast-ssim2]: https://github.com/imazen/fast-ssim2
+[butteraugli]: https://github.com/imazen/butteraugli
+[zenmetrics]: https://github.com/imazen/zenmetrics
+[resamplescope-rs]: https://github.com/imazen/resamplescope-rs
+[zenanalyze]: https://github.com/imazen/zenanalyze
+[zenpredict]: https://github.com/imazen/zenanalyze
+[zenpicker]: https://github.com/imazen/zenanalyze
+[zenbench]: https://github.com/imazen/zenbench
+[archmage]: https://github.com/imazen/archmage
+[magetypes]: https://github.com/imazen/archmage
+[enough]: https://github.com/imazen/enough
+[whereat]: https://github.com/lilith/whereat
+[cargo-copter]: https://github.com/imazen/cargo-copter
+[Imageflow]: https://github.com/imazen/imageflow
+[Imageflow Server]: https://github.com/imazen/imageflow-dotnet-server
+[ImageResizer]: https://github.com/imazen/resizer
+[imageflow-dotnet]: https://github.com/imazen/imageflow-dotnet
+[imageflow-node]: https://github.com/imazen/imageflow-node
+[imageflow-go]: https://github.com/imazen/imageflow-go
