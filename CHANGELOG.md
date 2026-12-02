@@ -13,11 +13,11 @@ adheres to semver.
 - Add `CROSS_CONTAINER_OPTS: --security-opt seccomp=unconfined` to the `cross-i686` CI job.
 - Accept the archmage and magetypes 0.9.31 stable release.
 
-- Admit archmage/magetypes 0.9.31-beta.1 alongside compatible stable versions; use explicit-token aliases where needed. Formatting, strict library lint and library tests pass (`5d93bf00`).
+- Admit archmage/magetypes 0.9.31-beta.1 alongside compatible stable versions; use explicit-token aliases where needed. Formatting, strict library lint and library tests pass (`1d0ad166`).
 
 ### Changed
-- Dependency floors raised to the tested versions (archmage/magetypes 0.9.29, libm 0.2.16; dev: zensim 0.2.7, zenbench 0.1.10, image 0.25.10). moxcms 0.9 and gainforge 0.5.1 stay held by the 1.89 MSRV (4b2c5b1).
-- CI: `actions/checkout` v4 -> v7 (945bb41).
+- Dependency floors raised to the tested versions (archmage/magetypes 0.9.29, libm 0.2.16; dev: zensim 0.2.7, zenbench 0.1.10, image 0.25.10). moxcms 0.9 and gainforge 0.5.1 stay held by the 1.89 MSRV (bd1e8cf).
+- CI: `actions/checkout` v4 -> v7 (f57f2c2).
 - **`zenpixels` requirement now spans the published minor and the next one**:
   `">=0.2.14, <0.4.0"` (was `"0.2.14"`). For a `0.x` crate Cargo treats the minor
   as the major, so the plain requirement meant `^0.2.14` = `>=0.2.14, <0.3.0` and
@@ -200,11 +200,11 @@ adheres to semver.
   `__polyfit-tools` remain as no-op features so old invocations still parse.
 - `benches/tonemap_bench.rs` compiles again: the `moxcms` dev-dependency is
   back to `^0.8.1` so it unifies with gainforge 0.5.0's `moxcms ^0.8` (the
-  bench hands `ColorProfile`s to gainforge; `>=0.9.0` from f32e091 split the
+  bench hands `ColorProfile`s to gainforge; `>=0.9.0` from 9644089 split the
   graph into two `moxcms` versions). gainforge 0.5.1 would move to 0.9 but
   declares rust-version 1.93, above the crate's MSRV 1.89.
 - `benches/pipeline_bench.rs` no longer imports `zentone::Bt2446A`, which
-  moved to `zenpixels_convert::hdr` in bcad370; `benches/tier_isolation.rs`
+  moved to `zenpixels_convert::hdr` in c55bc67; `benches/tier_isolation.rs`
   defines `TIER_NAME` on every target and drops a dead `SimdToken` import.
 - Clippy on Rust 1.98 (`chunks_exact_to_as_chunks`) is handled: tests,
   benches and the example use `as_chunks::<N>()`; the ~54 sites in the
@@ -224,20 +224,20 @@ adheres to semver.
   public `try_*` entry points, either of which needs an explicit API decision
   — tracked in #20. The third bullet (stale `lib.rs` "0.2.0 strip-form only"
   note) is already accurate: `pipeline` exposes only the `*_row_simd` forms
-  (9ce04ef).
+  (0281b42).
 - `CompiledFilmicSpline` returned NaN on every channel for a huge negative
   channel over the floored luminance norm (`rgb / norm` overflowed to -Inf and
   the chrominance-preserving shift computed `Inf - Inf`): the ratios are now
   capped at `±f32::MAX / 4` in the scalar `map_rgb` and both halves of the
   SIMD strip kernel, which is a no-op for any ratio a real image can produce.
   Fuzz-farm crash `fuzz_curves` #24, arm64 repro replayed locally on aarch64
-  (c7e161e).
+  (b683d3b).
 - `curves::aces_ap1` (and `ToneMapCurve::AcesAp1`) emitted -Inf when an AP1
   intermediate exceeded ≈1.84e19: the rational fit's `x²` term overflowed.
   Intermediates are now capped at 2⁶⁰, below f32 resolution of the fit's
   saturated tail, so output is bit-identical for every input that did not
   overflow before. Second root cause behind #24 (same fuzz assert as #21)
-  (c7e161e).
+  (b683d3b).
 - `fuzz/fuzz_targets/fuzz_curves.rs` no longer references `Bt2446A` (moved to
   `zenpixels-convert` in 0.2.0) and builds again; its slot in the variant
   table now holds `Bt2446B` so the committed seeds keep targeting the same
@@ -245,12 +245,12 @@ adheres to semver.
   the new stable-toolchain replay harness `tests/fuzz_regression.rs`, which
   runs every `fuzz/regression/` seed on every `cargo test` (the #21 seed was
   previously not gated by anything). All 126,674 archived `fuzz_curves` farm
-  crash inputs (arm64 + x86_64) replay clean through it on aarch64 (c7e161e).
+  crash inputs (arm64 + x86_64) replay clean through it on aarch64 (b683d3b).
 - Dev-dependency graph resolves again: the `[patch.crates-io]` git entries for
   `zenjpeg`, `ultrahdr-core`, and `heic` are pinned to the revs zenpipe's own
   lockfile uses (their unpinned `main` branches had drifted past the version
   requirements of the `zencodecs` path dev-dep, so `cargo test` could not
-  resolve at all on a fresh checkout) (c7e161e).
+  resolve at all on a fresh checkout) (b683d3b).
 
 ### Documentation
 
@@ -348,7 +348,7 @@ Downstream consumers swap the import from `zentone::Bt2446A` to
 
 - **`HdrToSdr::new(source_peak_nits)` now uses `Bt2446A` instead of `Möbius` as
   the internal tone-mapping curve**, based on the 76-sample HDR shootout
-  ([commit `5a25742`](../commit/5a25742) — `benchmarks/hdr_tone_map_shootout_full_2026-06-20.md`).
+  ([commit `8737bdd`](../commit/8737bdd) — `benchmarks/hdr_tone_map_shootout_full_2026-06-20.md`).
   Median ΔE2000 to producer-graded SDR drops from ~16.65 to 3.17 — a ~5×
   improvement at the median under the production `measure_robust` peak
   method, across both UltraHDR JPEG and iPhone HEIC sources. The Möbius
@@ -432,7 +432,7 @@ Downstream consumers swap the import from `zentone::Bt2446A` to
   shootout running on the 76-sample imazen-26 corpus subset that carries gain maps (UltraHDR JPEG +
   iPhone HEIC), against 3 source-peak measurement methods (`measure_max` / `measure_robust` /
   `measure_max_smoothed`) × 20 curve cells. CSV + bench markdown at
-  `benchmarks/hdr_tone_map_shootout_full_2026-06-20.{csv,md}`. Honours the post-`ca614df0` HdrToSdr
+  `benchmarks/hdr_tone_map_shootout_full_2026-06-20.{csv,md}`. Honours the post-`73891efc` HdrToSdr
   contract: source-normalized input fed straight into `apply_strip`. Dev-deps additions: `heic-decode`
   feature on the path-`zencodecs` dev-dep + `heic = { git = ".../heic" }` patch override (heic 0.2.0
   on crates.io is yanked).
@@ -483,7 +483,7 @@ Downstream consumers swap the import from `zentone::Bt2446A` to
   ratio). Result: Möbius's knee + rolloff branch was effectively dead,
   because the input range stayed inside `[0, 1]` instead of stretching to
   `[0, peak]` where the rolloff is supposed to act. Surfaced by the HDR
-  cross-curve shootout on real UltraHDR samples (commit `39737ee` — the
+  cross-curve shootout on real UltraHDR samples (commit `1cb3d51` — the
   validation example pre-multiplied by `peak` to work around the bug).
   Fix: `apply_strip` / `apply_rgb` now rescale source-norm input to
   target-norm before feeding Möbius (`px *= peak`), so the caller side of
@@ -561,33 +561,33 @@ First publish to crates.io.
   default for HDR encoding without external content metadata.
 - `simd::*` curve kernels migrated to `#[archmage::magetypes(...)]`. Lower
   LOC, broader arch coverage (V4/V3/NEON/WASM128/scalar where supported,
-  V3+NEON+WASM128+scalar for transcendental-using curves) (26e9c56).
+  V3+NEON+WASM128+scalar for transcendental-using curves) (7975f11).
 - `gamut::apply_matrix_row_simd`, `gamut::apply_matrix_row_simd_rgba` —
-  3x3 RGB matrix over an RGB or RGBA strip, vectorized (46fbe67).
+  3x3 RGB matrix over an RGB or RGBA strip, vectorized (7576353).
 - `gamut::soft_clip_row_simd` — vectorized hue-preserving soft clip
-  (46fbe67).
+  (7576353).
 - `gamut::is_out_of_gamut_mask_simd` — per-pixel 1.0/0.0 mask, vectorized
-  (46fbe67).
+  (7576353).
 - `hlg::hlg_ootf_row_simd`, `hlg::hlg_inverse_ootf_row_simd` —
-  chromaticity-preserving HLG OOTF forward/inverse over a strip (46fbe67).
+  chromaticity-preserving HLG OOTF forward/inverse over a strip (7576353).
 - `hlg::hlg_ootf_approx_row_simd`, `hlg::hlg_inverse_ootf_approx_row_simd`
-  — per-channel libultrahdr-compat OOTF over a strip (46fbe67).
+  — per-channel libultrahdr-compat OOTF over a strip (7576353).
 - `pipeline::tonemap_pq_row_simd`, `pipeline::tonemap_pq_rgba_row_simd`
   — fused PQ → tone-map → BT.709 → soft-clip kernel for `&[[f32; 3]]` /
-  `&[[f32; 4]]` strips (7ae5c05).
+  `&[[f32; 4]]` strips (206cf39).
 - `pipeline::tonemap_hlg_row_simd`, `pipeline::tonemap_hlg_rgba_row_simd`
   — fused HLG → tone-map → BT.709 → soft-clip kernel for f32 strips
-  (7ae5c05).
+  (206cf39).
 - `pipeline::tonemap_pq_to_srgb8_row_simd`,
   `pipeline::tonemap_pq_to_srgb8_rgba_row_simd` — fused PQ → tone-map →
-  sRGB-encoded `u8` strip kernels (7ae5c05).
+  sRGB-encoded `u8` strip kernels (206cf39).
 - `ToneMap::map_strip_simd` — provided trait method that operates on a
   `&mut [[f32; 3]]` strip; default implementation calls `map_rgb` per
-  pixel (7ae5c05).
+  pixel (206cf39).
 - `Bt2408Tonemapper::map_strip_simd`, `Bt2446A::map_strip_simd`,
   `Bt2446B::map_strip_simd`, `Bt2446C::map_strip_simd`,
   `CompiledFilmicSpline::map_strip_simd` — SIMD overrides that
-  short-circuit the per-pixel default (7f15b10).
+  short-circuit the per-pixel default (b190c0e).
 - API tier section in the crate-level rustdoc landing page distinguishing
   hot-path strip APIs, reference per-pixel functions, and experimental
   surface (this release).
@@ -608,18 +608,18 @@ First publish to crates.io.
   feature gating should update their imports.
 - `ToneMap` trait now exposes `map_strip_simd` as a provided method.
   Default behavior is preserved (per-pixel loop over `map_rgb`); existing
-  implementors do not need to override it (7ae5c05).
+  implementors do not need to override it (206cf39).
 
 ### Fixed
 
 - `gamut::soft_clip` mishandled the `r == g == b > 1` branch — only `r`
   and `g` were clamped, leaving `b` over-range. The new SIMD kernel always
-  clamped correctly; the per-pixel reference now matches (46fbe67).
+  clamped correctly; the per-pixel reference now matches (7576353).
 - `gamut::soft_clip` also mishandled `r >= g == b` with `r > 1` (e.g.
   HDR-saturated red after BT.709 conversion): previously mapped all three
   channels to `min(r, 1)` (white). Now routes through `clip_sorted` like
   every other branch and produces the correct hue-preserving clipped red
-  (7ae5c05).
+  (206cf39).
 - ARM NEON regression in `simd::reinhard_jodie_*_tier`,
   `simd::narkowicz_*_tier`, and `simd::hable_*_tier`: extreme inputs
   (negative for ReinhardJodie, near `f32::MAX` for Narkowicz/Hable)
