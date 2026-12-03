@@ -35,7 +35,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
 use std::time::Instant;
 
 use rayon::prelude::*;
@@ -1166,8 +1165,8 @@ fn main() -> anyhow::Result<()> {
 
     refresh_lock("start");
     let t_total = Instant::now();
-    let failures: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
-    let reports: Mutex<Vec<SampleReport>> = Mutex::new(Vec::new());
+    let mut failures = Vec::new();
+    let mut reports = Vec::new();
     let total_n = samples.len();
 
     // Each sample is processed sequentially (decode + 11 parallel renders +
@@ -1188,17 +1187,14 @@ fn main() -> anyhow::Result<()> {
                     rep.peak_p99_9999,
                     rep.render_seconds,
                 );
-                reports.lock().unwrap().push(rep);
+                reports.push(rep);
             }
             Err(e) => {
                 eprintln!("  FAILED: {e}");
-                failures.lock().unwrap().push((stem.clone(), e.to_string()));
+                failures.push((stem.clone(), e.to_string()));
             }
         }
     }
-
-    let mut reports = reports.into_inner().unwrap();
-    let failures = failures.into_inner().unwrap();
 
     // Sort by rel_spread descending — widest-variance first (the rows
     // where the percentile choice matters most).
