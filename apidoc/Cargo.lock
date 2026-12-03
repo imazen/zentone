@@ -290,7 +290,7 @@ dependencies = [
 [[package]]
 name = "zenutils-apidoc"
 version = "0.1.2"
-source = "git+https://github.com/imazen/zenutils#0b763c7a66001455b87f6f018783e4ddac1e6eb6"
+source = "git+https://github.com/imazen/zenutils#a7955e82b8cd7b601a193e02cb245dfa655e5972"
 dependencies = [
  "public-api",
  "rustup-toolchain",
