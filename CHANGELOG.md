@@ -1,5 +1,7 @@
 # Changelog
 
+[![commits since latest release](https://img.shields.io/github/commits-since/imazen/zentone/latest?style=flat-square)](https://github.com/imazen/zentone/releases)
+
 All notable changes to `zentone` are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 adheres to semver.
