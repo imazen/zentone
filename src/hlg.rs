@@ -106,9 +106,9 @@ pub fn hlg_to_display(hlg_signal: [f32; 3], display_peak_nits: f32) -> [f32; 3] 
     let gamma = hlg_system_gamma(display_peak_nits);
     // Step 1: HLG inverse OETF → scene-linear
     let scene = [
-        linear_srgb::tf::hlg_to_linear(hlg_signal[0]),
-        linear_srgb::tf::hlg_to_linear(hlg_signal[1]),
-        linear_srgb::tf::hlg_to_linear(hlg_signal[2]),
+        linear_srgb::default::hlg_to_linear(hlg_signal[0]),
+        linear_srgb::default::hlg_to_linear(hlg_signal[1]),
+        linear_srgb::default::hlg_to_linear(hlg_signal[2]),
     ];
     // Step 2: OOTF → display-linear
     hlg_ootf(scene, gamma)
