@@ -339,7 +339,7 @@ fn apply_bt2446a(hdr: &LinearRgb, source_peak_nits: f32) -> LinearRgb {
 #[inline]
 fn linear_to_srgb_u8(v: f32) -> u8 {
     let v = v.clamp(0.0, 1.0);
-    let e = linear_srgb::tf::linear_to_srgb(v);
+    let e = linear_srgb::default::linear_to_srgb(v);
     (e * 255.0 + 0.5).clamp(0.0, 255.0) as u8
 }
 

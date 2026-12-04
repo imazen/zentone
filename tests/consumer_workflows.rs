@@ -305,7 +305,7 @@ fn pq_pipeline_all_tonemappers_in_range() {
     let mut pq_row: Vec<[f32; 3]> = Vec::with_capacity(16);
     for i in 0..16 {
         let nits = 4000.0 * (i as f32 / 15.0);
-        let pq = linear_srgb::tf::linear_to_pq(nits / 10000.0);
+        let pq = linear_srgb::default::linear_to_pq(nits / 10000.0);
         pq_row.push([pq, pq, pq]);
     }
 

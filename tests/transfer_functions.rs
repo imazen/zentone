@@ -89,7 +89,7 @@ fn pq_oetf_matches_st2084_formula() {
     ];
     for &nits in test_nits {
         let linear = nits / 10000.0;
-        let zt = linear_srgb::tf::linear_to_pq(linear);
+        let zt = linear_srgb::default::linear_to_pq(linear);
         let reference = pq_oetf_f64(linear as f64) as f32;
         let err = (zt - reference).abs();
         assert!(
@@ -103,7 +103,7 @@ fn pq_oetf_matches_st2084_formula() {
 fn pq_eotf_matches_st2084_formula() {
     let test_pq: &[f32] = &[0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.58, 0.6, 0.7, 0.8, 0.9, 1.0];
     for &pq in test_pq {
-        let zt = linear_srgb::tf::pq_to_linear(pq);
+        let zt = linear_srgb::default::pq_to_linear(pq);
         let reference = pq_eotf_f64(pq as f64) as f32;
         let err = (zt - reference).abs();
         assert!(
@@ -117,8 +117,8 @@ fn pq_eotf_matches_st2084_formula() {
 fn pq_roundtrip_preserves_value() {
     for i in 0..=20 {
         let linear = i as f32 / 20.0;
-        let pq = linear_srgb::tf::linear_to_pq(linear);
-        let back = linear_srgb::tf::pq_to_linear(pq);
+        let pq = linear_srgb::default::linear_to_pq(linear);
+        let back = linear_srgb::default::pq_to_linear(pq);
         let err = (back - linear).abs();
         assert!(
             err < PQ_TOL,
@@ -130,21 +130,21 @@ fn pq_roundtrip_preserves_value() {
 #[test]
 fn pq_known_reference_points() {
     // SDR reference white: 203 nits = PQ ~0.58
-    let sdr_pq = linear_srgb::tf::linear_to_pq(203.0 / 10000.0);
+    let sdr_pq = linear_srgb::default::linear_to_pq(203.0 / 10000.0);
     assert!(
         (sdr_pq - 0.58).abs() < 0.01,
         "SDR white (203 nits) should be PQ ~0.58, got {sdr_pq}"
     );
 
     // Peak: 10000 nits = PQ 1.0
-    let peak_pq = linear_srgb::tf::linear_to_pq(1.0);
+    let peak_pq = linear_srgb::default::linear_to_pq(1.0);
     assert!(
         (peak_pq - 1.0).abs() < 1e-5,
         "10000 nits should be PQ 1.0, got {peak_pq}"
     );
 
     // Black: 0 nits = PQ ~0 (not exactly 0 due to PQ_C1)
-    let black_pq = linear_srgb::tf::linear_to_pq(0.0);
+    let black_pq = linear_srgb::default::linear_to_pq(0.0);
     assert!(
         black_pq.abs() < 0.001,
         "0 nits should be PQ ~0, got {black_pq}"
@@ -159,7 +159,7 @@ fn pq_known_reference_points() {
 fn hlg_oetf_matches_bt2100_formula() {
     let test_vals: &[f32] = &[0.0, 0.001, 0.01, 1.0 / 12.0, 0.1, 0.25, 0.5, 0.75, 1.0];
     for &v in test_vals {
-        let zt = linear_srgb::tf::linear_to_hlg(v);
+        let zt = linear_srgb::default::linear_to_hlg(v);
         let reference = hlg_oetf_f64(v as f64) as f32;
         let err = (zt - reference).abs();
         assert!(
@@ -173,7 +173,7 @@ fn hlg_oetf_matches_bt2100_formula() {
 fn hlg_inv_oetf_matches_bt2100_formula() {
     let test_vals: &[f32] = &[0.0, 0.1, 0.25, 0.5, 0.75, 1.0];
     for &v in test_vals {
-        let zt = linear_srgb::tf::hlg_to_linear(v);
+        let zt = linear_srgb::default::hlg_to_linear(v);
         let reference = hlg_inv_oetf_f64(v as f64) as f32;
         let err = (zt - reference).abs();
         assert!(
@@ -187,8 +187,8 @@ fn hlg_inv_oetf_matches_bt2100_formula() {
 fn hlg_roundtrip_preserves_value() {
     for i in 0..=20 {
         let linear = i as f32 / 20.0;
-        let hlg = linear_srgb::tf::linear_to_hlg(linear);
-        let back = linear_srgb::tf::hlg_to_linear(hlg);
+        let hlg = linear_srgb::default::linear_to_hlg(linear);
+        let back = linear_srgb::default::hlg_to_linear(hlg);
         let err = (back - linear).abs();
         assert!(
             err < HLG_TOL,

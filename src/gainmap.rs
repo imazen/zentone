@@ -52,7 +52,7 @@
 use crate::math::{exp2f, log2f};
 use crate::{Bt2408Tonemapper, Bt2446B, Bt2446C, CompiledFilmicSpline, ToneMap, ToneMapCurve};
 use alloc::vec;
-use linear_srgb::tf::{linear_to_pq, pq_to_linear};
+use linear_srgb::default::{linear_to_pq, pq_to_linear};
 
 /// A scalar luma tone curve: `Y_HDR` (linear, ≥0) → `Y_SDR` (linear).
 ///
@@ -693,9 +693,9 @@ pub fn hlg_to_normalized_linear_row_with_mode(
     let ch = channels as usize;
     for px in in_out.chunks_exact_mut(ch) {
         let scene = [
-            linear_srgb::tf::hlg_to_linear(px[0]),
-            linear_srgb::tf::hlg_to_linear(px[1]),
-            linear_srgb::tf::hlg_to_linear(px[2]),
+            linear_srgb::default::hlg_to_linear(px[0]),
+            linear_srgb::default::hlg_to_linear(px[1]),
+            linear_srgb::default::hlg_to_linear(px[2]),
         ];
         let display = match mode {
             crate::pipeline::HlgOotfMode::Exact => crate::hlg::hlg_ootf(scene, gamma),
@@ -755,9 +755,9 @@ pub fn normalized_linear_to_hlg_row_with_mode(
             }
         };
         // Scene-linear → HLG wire via OETF.
-        px[0] = linear_srgb::tf::linear_to_hlg(scene[0]);
-        px[1] = linear_srgb::tf::linear_to_hlg(scene[1]);
-        px[2] = linear_srgb::tf::linear_to_hlg(scene[2]);
+        px[0] = linear_srgb::default::linear_to_hlg(scene[0]);
+        px[1] = linear_srgb::default::linear_to_hlg(scene[1]);
+        px[2] = linear_srgb::default::linear_to_hlg(scene[2]);
         // alpha untouched
     }
 }

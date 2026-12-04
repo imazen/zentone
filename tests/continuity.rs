@@ -499,7 +499,7 @@ fn pq_pipeline_no_luminance_spikes() {
         let mut pq_row: Vec<[f32; 3]> = Vec::with_capacity(n);
         for i in 0..n {
             let nits = 4000.0 * (i as f32 / n as f32);
-            let pq = linear_srgb::tf::linear_to_pq(nits / 10000.0);
+            let pq = linear_srgb::default::linear_to_pq(nits / 10000.0);
             pq_row.push([pq, pq, pq]);
         }
 
