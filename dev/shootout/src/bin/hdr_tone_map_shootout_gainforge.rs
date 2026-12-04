@@ -499,7 +499,7 @@ fn srgb_u8_to_linear_rgb(srgb_u8: &[u8], width: u32, height: u32) -> LinearRgb {
         .for_each(|(dst, src)| {
             for (d, &s) in dst.iter_mut().zip(src.iter()) {
                 let e = s as f32 / 255.0;
-                *d = linear_srgb::tf::srgb_to_linear(e);
+                *d = linear_srgb::default::srgb_to_linear(e);
             }
         });
     LinearRgb { width, height, px }
@@ -609,7 +609,7 @@ fn apply_gainforge_cell(
 #[inline]
 fn linear_to_srgb_u8(v: f32) -> u8 {
     let v = v.clamp(0.0, 1.0);
-    let e = linear_srgb::tf::linear_to_srgb(v);
+    let e = linear_srgb::default::linear_to_srgb(v);
     (e * 255.0 + 0.5).clamp(0.0, 255.0) as u8
 }
 

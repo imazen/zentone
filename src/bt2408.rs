@@ -5,7 +5,7 @@
 //! shadow/highlight handling than a scene-linear BT.2390 at the cost of
 //! two transfer-function calls per sample.
 
-use linear_srgb::tf::{linear_to_pq as pq_oetf, pq_to_linear as pq_eotf};
+use linear_srgb::default::{linear_to_pq as pq_oetf, pq_to_linear as pq_eotf};
 
 use crate::{LUMA_BT709, ToneMap};
 

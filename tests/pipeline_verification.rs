@@ -25,7 +25,7 @@ use zentone::*;
 /// PQ signal value for a given absolute luminance in nits.
 /// Approximation of the ST.2084 OETF sufficient for test data.
 fn nits_to_pq(nits: f32) -> f32 {
-    linear_srgb::tf::linear_to_pq(nits / 10000.0)
+    linear_srgb::default::linear_to_pq(nits / 10000.0)
 }
 
 /// Generate a ramp of PQ-encoded neutral grays from 0 to `peak_nits`.
@@ -327,7 +327,7 @@ fn pq_linear_and_srgb8_pipelines_agree() {
     for (i, (lin_px, u8_px)) in linear.iter().zip(u8_out.iter()).enumerate() {
         for ch in 0..3 {
             let v = lin_px[ch].clamp(0.0, 1.0);
-            let srgb = linear_srgb::tf::linear_to_srgb(v);
+            let srgb = linear_srgb::default::linear_to_srgb(v);
             let expected = (srgb * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
             let diff = (u8_px[ch] as i16 - expected as i16).unsigned_abs();
             assert!(

@@ -325,9 +325,9 @@ fn pq_to_linear_srgb_scalar_ref(
 ) {
     for (src, dst) in pq_row.iter().zip(out.iter_mut()) {
         let linear_2020 = [
-            linear_srgb::tf::pq_to_linear(src[0]),
-            linear_srgb::tf::pq_to_linear(src[1]),
-            linear_srgb::tf::pq_to_linear(src[2]),
+            linear_srgb::default::pq_to_linear(src[0]),
+            linear_srgb::default::pq_to_linear(src[1]),
+            linear_srgb::default::pq_to_linear(src[2]),
         ];
         let tonemapped = tm.map_rgb(linear_2020);
         let bt709 = apply_matrix(&BT2020_TO_BT709, tonemapped);
@@ -350,9 +350,9 @@ fn hlg_to_linear_srgb_scalar_ref(
     let gamma = hlg_system_gamma(display_peak_nits);
     for (src, dst) in hlg_row.iter().zip(out.iter_mut()) {
         let scene = [
-            linear_srgb::tf::hlg_to_linear(src[0]),
-            linear_srgb::tf::hlg_to_linear(src[1]),
-            linear_srgb::tf::hlg_to_linear(src[2]),
+            linear_srgb::default::hlg_to_linear(src[0]),
+            linear_srgb::default::hlg_to_linear(src[1]),
+            linear_srgb::default::hlg_to_linear(src[2]),
         ];
         let display = hlg_ootf(scene, gamma);
         let tonemapped = tm.map_rgb(display);
@@ -370,9 +370,9 @@ fn hlg_to_linear_srgb_scalar_ref(
 fn pq_to_srgb8_scalar_ref(pq_row: &[[f32; 3]], out: &mut [[u8; 3]], tm: &dyn zentone::ToneMap) {
     for (src, dst) in pq_row.iter().zip(out.iter_mut()) {
         let linear_2020 = [
-            linear_srgb::tf::pq_to_linear(src[0]),
-            linear_srgb::tf::pq_to_linear(src[1]),
-            linear_srgb::tf::pq_to_linear(src[2]),
+            linear_srgb::default::pq_to_linear(src[0]),
+            linear_srgb::default::pq_to_linear(src[1]),
+            linear_srgb::default::pq_to_linear(src[2]),
         ];
         let tonemapped = tm.map_rgb(linear_2020);
         let bt709 = apply_matrix(&BT2020_TO_BT709, tonemapped);
@@ -383,7 +383,7 @@ fn pq_to_srgb8_scalar_ref(pq_row: &[[f32; 3]], out: &mut [[u8; 3]], tm: &dyn zen
         };
         for c in 0..3 {
             let v = clipped[c].clamp(0.0, 1.0);
-            let e = linear_srgb::tf::linear_to_srgb(v);
+            let e = linear_srgb::default::linear_to_srgb(v);
             dst[c] = (e * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
         }
     }

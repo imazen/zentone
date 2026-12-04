@@ -259,7 +259,7 @@ pub(crate) fn bt2408_maxrgb_tier(token: Token, row: &mut [[f32; 3]], p: &Bt2408P
 
 #[inline]
 fn bt2408_make_luma_scale_scalar(signal_nits: f32, p: &Bt2408Params) -> f32 {
-    let s = linear_srgb::tf::linear_to_pq(signal_nits / 10000.0);
+    let s = linear_srgb::default::linear_to_pq(signal_nits / 10000.0);
     let normalized_pq = ((s - p.content_min_pq) * p.inv_content_range_pq).clamp(0.0, 1.0);
     let e2 = if normalized_pq < p.ks {
         normalized_pq
@@ -275,7 +275,7 @@ fn bt2408_make_luma_scale_scalar(signal_nits: f32, p: &Bt2408Params) -> f32 {
     let one_minus_e2_2 = one_minus_e2 * one_minus_e2;
     let e3 = p.min_lum * (one_minus_e2_2 * one_minus_e2_2) + e2;
     let e4 = e3 * p.content_range_pq + p.content_min_pq;
-    let d4 = linear_srgb::tf::pq_to_linear(e4) * 10000.0;
+    let d4 = linear_srgb::default::pq_to_linear(e4) * 10000.0;
     let new_lum = d4.min(p.display_max_nits).max(0.0);
     let min_luminance = 1e-6;
     if signal_nits <= min_luminance {
