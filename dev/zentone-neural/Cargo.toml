@@ -1,0 +1,39 @@
+[package]
+name = "zentone-neural"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+license = "AGPL-3.0-only OR LicenseRef-Imazen-Commercial"
+repository = "https://github.com/imazen/zentone"
+description = "Clean-room pure-Rust neural photofinishing and local tone-mapping engine implementing the public Modular Neural ISP specification (Afifi et al., arXiv:2512.08564v4)"
+
+# Own workspace root so cargo never attaches this standalone dev crate to a parent workspace.
+[workspace]
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[features]
+default = ["avx512", "rayon"]
+# Enable x86-64-v4x (AVX-512) tier in archmage/magetypes/magemath runtime dispatch.
+avx512 = ["archmage/avx512", "magetypes/avx512", "magemath/avx512"]
+# Enforce one-rounding software FMA on WASM instead of relaxed-SIMD madd.
+strict-fma = []
+# Multi-threaded execution on the active Rayon thread pool (`rayon::in_place_scope`).
+# Disable via `--no-default-features` for single-threaded / WASM builds with zero thread deps.
+rayon = ["dep:rayon"]
+
+[dependencies]
+archmage = { version = "0.9.33", default-features = false, features = ["std", "macros"] }
+bytemuck = { version = "1.25", default-features = false, features = ["extern_crate_alloc"] }
+how-far = "0.1.0"
+magemath = { version = "0.1.1", default-features = false, features = ["std"] }
+magetypes = { version = "0.9.33", default-features = false, features = ["std"] }
+rayon = { version = "1.12", optional = true }
+whereat = "0.1.5"
+
+[[bin]]
+name = "zentone-neural"
+path = "src/main.rs"
