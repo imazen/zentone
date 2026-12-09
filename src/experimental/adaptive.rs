@@ -373,7 +373,7 @@ impl ToneMap for AdaptiveTonemapper {
 impl LuminanceCurve {
     fn apply(&self, hdr: [f32; 3]) -> [f32; 3] {
         let l_hdr = dot3(hdr, self.luma);
-        if !(l_hdr > 0.0) {
+        if l_hdr.is_nan() || l_hdr <= 0.0 {
             return [0.0, 0.0, 0.0];
         }
         if !l_hdr.is_finite() {

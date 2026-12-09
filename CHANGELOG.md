@@ -8,31 +8,34 @@ adheres to semver.
 
 ## [Unreleased]
 
-### Changed
+### QUEUED BREAKING CHANGES
 
-- Upgrade `archmage` and `magetypes` to `0.9.33` (including `fuzz/Cargo.lock`).
-- Bump `zenbench` dev-dependency to `0.1.11`, update `dev/shootout` `bytemuck` (`1.25.2`) and `rayon` (`1.12.0`), refresh `fuzz/Cargo.lock`, and regenerate `docs/public-api/` snapshots.
-- Add `CROSS_CONTAINER_OPTS: --security-opt seccomp=unconfined` to the `cross-i686` CI job.
-- Accept the archmage and magetypes 0.9.31 stable release.
+<!-- Breaking changes that will ship together in the next major (or minor for 0.x) release.
+     Add items here as you discover them. Do NOT ship these piecemeal — batch them. -->
 
-- Admit archmage/magetypes 0.9.31-beta.1 alongside compatible stable versions; use explicit-token aliases where needed. Formatting, strict library lint and library tests pass (`1d0ad166`).
+- Remove the `#[deprecated]` + `#[doc(hidden)]` Reinhard curve family from `curves::*` (`reinhard_simple`, `reinhard_extended`, `reinhard_jodie`) and the matching `ToneMapCurve::Reinhard`, `ToneMapCurve::ExtendedReinhard`, `ToneMapCurve::ReinhardJodie`, `ToneMapCurve::TunedReinhard` enum variants. Production HDR→SDR is `zenpixels_convert::hdr::Bt2446A`; see the 0.2.0 "Deprecated" section for the empirical basis.
 
-### Changed
-- Dependency floors raised to the tested versions (archmage/magetypes 0.9.29, libm 0.2.16; dev: zensim 0.2.7, zenbench 0.1.10, image 0.25.10). moxcms 0.9 and gainforge 0.5.1 stay held by the 1.89 MSRV (bd1e8cf).
+## [0.2.0] - 2026-12-09
+
+### Fixed (2026-12-09 pre-release audit)
+
+- **Gamut matrices (#33):** Replaced all six 4-decimal gamut conversion matrices in `gamut` (`BT2020_TO_BT709`, `BT709_TO_BT2020`, `P3_TO_BT709`, `BT709_TO_P3`, `BT2020_TO_P3`, `P3_TO_BT2020`) with full-precision `f32` matrices derived from ITU-T H.273 Table 2 primaries and D65 `(0.3127, 0.3290)`, fixing the sign flips on `BT2020_TO_P3[2][0]` / `P3_TO_BT2020[2][0]` and D65 white-point drift (`< 1e-6`). Tightened `reference_parity` BT.2020↔P3 checks into the strict tolerance tier.
+- **Cross-arch SIMD NaN/subnormal parity (#33, #36):** Updated `soft_clip_row_simd` and `aces2_simd` `clamp_ap0_to_ap1` to use explicit `simd_gt(zero)` blends so `NaN` maps to `0.0` identically across x86, ARM NEON, and WASM128; aligned HLG OOTF / inverse OOTF scalar and SIMD paths on subnormal, `NaN`, and negative luminance inputs (`>= f32::MIN_POSITIVE`).
+- **BT.2408 near-black cliff & knee clamp (#38):** Eliminated the `4.04e9×` jump at `luma_nits == 1e-6` in `Bt2408Tonemapper` (below cutoff now returns continuous `normalizer` scaling) and clamped `ks >= 0.0` for extreme content/display ratios.
+- **Curve poles, overflows, and SIMD wiring (#34, #37, #38, #39, #40):** Guarded `hable_filmic` negative wide-gamut denominator poles and `1e20` overflow (scalar + SIMD), `Mobius` `2*knee*source_peak` overflow via `f64` coefficients, `TunedReinhard` `2e38` collapse, `CompiledFilmicSpline` `saturation <= 0` / `Inf` cross-arch parity, `gainmap` `0/0` NaN when both offsets are zero, and `bt2446c` / `gainmap` `alpha = 1/3` poles. Wired `ToneMapCurve::map_strip_simd` and `Bt2446B` / `Bt2446C` / `CompiledFilmicSpline::map_row` to SIMD, and promoted `ToneMap::map_into` length mismatch checks from `debug_assert_eq!` to `assert_eq!`.
+- **`zenpixels 0.6.0` migration & HLG buffer labeling (#35):** Migrated `gainmap::normalized_linear_to_hlg_buffer` to `zenpixels 0.6.0` (`PixelView` / `PixelBuf`), streaming row-by-row instead of allocating three full-frame intermediates, and tagging the output `PixelFormat::RGB16_BT2100_HLG_SCENE` instead of `RGB16_SRGB`.
+- **Experimental ACES 2.0, RGC, EOTFs, adaptive, streaming, detect, and profile (#41, #42):** Validated `Aces2Config::peak_luminance` (`47..=100_000` cd/m²), fixed `hue_linearity_search_range` off-by-one, fixed white-apex `j >= limit_j_max` scalar/SIMD divergence, sanitized `Aces2OutputTransform::inverse` hostile inputs, fixed `DisplayEotf::Hlg` negative jump and `St2084`/`Gamma26`/`Gamma22` negative/hostile NaNs, fixed `LOG2_HALF_MAX` digit transposition and `acescc(t)_decode(NaN)`, fixed ACES 1.3 RGC forward overflow and inverse poles, tightened `AscCdl::is_invertible`, fixed `AdaptiveTonemapper` `0 * +inf = NaN` and non-finite training samples while exposing `luminance_lut()` for `detect_standard`, fixed `detect_standard` BT.2408 `max_hdr` scaling, guarded `StreamingTonemapper` against overflow-pixel poisoning / invalid configs / double `finish()`, and guarded `ProfileToneCurve::from_lut` and `ProfileLuminance` against non-finite LUTs / overflow collapse / negative channel leaks.
+
+### Changed (deps & tooling)
+
+- Upgrade `linear-srgb` to `0.7.1` (migrating to `linear_srgb::default` in #48), `zenpixels` to `0.6.0`, `archmage`/`magetypes` to `0.9.33`, and `zenbench` dev-dependency to `0.1.12`.
+- Keep `moxcms` dev-dependency at `0.8.1` to match `gainforge 0.5.0` under MSRV 1.89.
+- Refresh `apidoc/Cargo.lock` (`zenutils-apidoc` `#bdcce1d7`) and `docs/public-api/` snapshots.
+- Add `CROSS_CONTAINER_OPTS: --security-opt seccomp=unconfined` to the `cross-i686` CI job, switch macOS CI to ARM64 (`macos-latest`), configure Dependabot monthly rollups (#44), and add `dev/zentone-neural` clean-room neural photofinishing workspace (#47, unpublished).
+- Refactor `dev/shootout` flicker report collector to run lock-free.
+- Accept the archmage and magetypes 0.9.31+ stable releases (`1d0ad166`).
+- Dependency floors raised to the tested versions (archmage/magetypes 0.9.29+, libm 0.2.16; dev: zensim 0.2.7, zenbench 0.1.12, image 0.25.10) (bd1e8cf).
 - CI: `actions/checkout` v4 -> v7 (f57f2c2).
-- **`zenpixels` requirement now spans the published minor and the next one**:
-  `">=0.2.14, <0.4.0"` (was `"0.2.14"`). For a `0.x` crate Cargo treats the minor
-  as the major, so the plain requirement meant `^0.2.14` = `>=0.2.14, <0.3.0` and
-  a `zenpixels 0.3.0` release would have been invisible until this manifest was
-  hand-edited. The floor is unchanged and nothing newer is published, so
-  resolution is identical — `cargo metadata --all-features` still resolves
-  exactly one `zenpixels`. `dev/shootout`'s `path =` deps and its
-  `[patch.crates-io]` table are untouched; that patch exists for exactly the
-  reason this widening does — its own comment notes that two `zenpixels` in one
-  graph give "distinct `zenpixels::PixelBuffer` types and a compile-time
-  mismatch", which is what a partially-widened consumer set would reintroduce at
-  the next minor bump. The standing current-plus-next rule is documented in the
-  zencodec repo's `CLAUDE.md`.
 
 ### Fixed
 - **`dev/shootout` resolves again, and its AVIF decoder is pinned instead of
@@ -118,12 +121,7 @@ adheres to semver.
   `ZENTONE_FUZZ_CRASH_DIR` pile per entry point and curve variant instead
   of stopping at the first.
 
-### QUEUED BREAKING CHANGES
-
-<!-- Breaking changes that will ship together in the next major (or minor for 0.x) release.
-     Add items here as you discover them. Do NOT ship these piecemeal — batch them. -->
-
-- Remove the `#[deprecated]` + `#[doc(hidden)]` Reinhard curve family from `curves::*` (`reinhard_simple`, `reinhard_extended`, `reinhard_jodie`) and the matching `ToneMapCurve::Reinhard`, `ToneMapCurve::ExtendedReinhard`, `ToneMapCurve::ReinhardJodie`, `ToneMapCurve::TunedReinhard` enum variants. Production HDR→SDR is `zenpixels_convert::hdr::Bt2446A`; see the 0.2.0 "Deprecated" section for the empirical basis.
+<!-- Earlier 0.2.0 additions/fixes merged into 0.2.0 above -->
 
 ### Added
 
@@ -258,7 +256,7 @@ adheres to semver.
 
 - README overhaul: linked badge row with the dual-license (AGPL-3.0 / Commercial) badge, `## Quick start` (version `0.2`) with current-API examples, corrected Reinhard wording (the `ToneMapCurve::Reinhard*` variants are queued-for-removal, not attribute-`#[deprecated]` — only the free functions are), a `crates.io:skip` Benchmarks section, and the crosslink footer; split the crates.io README into a generated badge-free `README.crates.md` and set `readme = "README.crates.md"`.
 
-## [0.2.0] - 2026-06-23
+### Earlier 0.2.0 groundwork (2026-06-23)
 
 This release relocates BT.2446 Method A — the production-best HDR→SDR curve per
 the 2026-06-22 audited shootout — to `zenpixels-convert`, where it composes with

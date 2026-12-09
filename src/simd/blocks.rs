@@ -298,7 +298,7 @@ pub(crate) fn hlg_ootf_exact_tier(token: Token, row: &mut [[f32; 3]], k: f32) {
     let tail = iter.into_remainder();
     for px in tail.iter_mut() {
         let y = LR * px[0] + LG * px[1] + LB * px[2];
-        if !(y >= f32::MIN_POSITIVE) {
+        if y.is_nan() || y < f32::MIN_POSITIVE {
             *px = [0.0, 0.0, 0.0];
             continue;
         }

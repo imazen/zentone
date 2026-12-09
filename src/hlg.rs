@@ -52,7 +52,7 @@ pub fn hlg_system_gamma(display_peak_nits: f32) -> f32 {
 /// `gamma`: from [`hlg_system_gamma`].
 pub fn hlg_ootf(rgb: [f32; 3], gamma: f32) -> [f32; 3] {
     let ys = LR * rgb[0] + LG * rgb[1] + LB * rgb[2];
-    if !(ys >= f32::MIN_POSITIVE) {
+    if ys.is_nan() || ys < f32::MIN_POSITIVE {
         return [0.0, 0.0, 0.0];
     }
     let scale = powf(ys, gamma - 1.0);
@@ -64,7 +64,7 @@ pub fn hlg_ootf(rgb: [f32; 3], gamma: f32) -> [f32; 3] {
 /// Inverse of [`hlg_ootf`].
 pub fn hlg_inverse_ootf(rgb: [f32; 3], gamma: f32) -> [f32; 3] {
     let yd = LR * rgb[0] + LG * rgb[1] + LB * rgb[2];
-    if !(yd >= f32::MIN_POSITIVE) {
+    if yd.is_nan() || yd < f32::MIN_POSITIVE {
         return [0.0, 0.0, 0.0];
     }
     let inv_gamma = 1.0 / gamma;

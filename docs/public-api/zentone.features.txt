@@ -13,7 +13,7 @@
 #   pub types (struct/enum/trait/alias)        20
 #   pub consts/statics                         34
 #   free functions                             22
-#   inherent methods                           57
+#   inherent methods                           58
 #   struct fields                              46
 #   enum variants                              10
 #   trait roster entries (type × trait)        61
@@ -21,10 +21,10 @@
 #
 # per-module pub lines:
 #   (root)                            2
-#   experimental                    190
+#   experimental                    191
 #   gainmap                           1
 
-## items (177 lines)
+## items (178 lines)
 
 pub mod experimental
 pub mod experimental::aces
@@ -147,6 +147,7 @@ pub struct experimental::AdaptiveTonemapper
 pub fn experimental::AdaptiveTonemapper::fit_luminance(&[f32], &[f32], u8, &experimental::FitConfig) -> Result<Self>
 pub fn experimental::AdaptiveTonemapper::fit_per_channel(&[f32], &[f32], u8, &experimental::FitConfig) -> Result<Self>
 pub fn experimental::AdaptiveTonemapper::is_per_channel(&self) -> bool
+pub fn experimental::AdaptiveTonemapper::luminance_lut(&self) -> core::option::Option<(&[f32], f32)>
 pub fn experimental::AdaptiveTonemapper::max_hdr_observed(&self) -> f32
 pub fn experimental::AdaptiveTonemapper::stats(&self) -> &experimental::FitStats
 pub struct experimental::Chromaticities
@@ -202,7 +203,7 @@ pub fn experimental::StreamingTonemapper::row_stride(&self) -> usize
 pub fn experimental::StreamingTonemapper::rows_ready(&self) -> u32
 pub const experimental::ACES_OUTPUT_TRANSFORM_IDS: [&str; 54]
 pub const experimental::DCDM_LINEAR_SCALE: f32
-pub fn gainmap::normalized_linear_to_hlg_buffer(zenpixels::buffer::PixelSlice<'_>, f32, f32) -> core::option::Option<zenpixels::buffer::PixelBuffer>
+pub fn gainmap::normalized_linear_to_hlg_buffer(zenpixels::pixel::view::PixelView<'_>, f32, f32) -> core::option::Option<zenpixels::pixel::buf::PixelBuf>
 
 ## trait impls (19 types)
 

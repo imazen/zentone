@@ -13,6 +13,8 @@ categories = ["multimedia::images", "graphics", "no-std"]
 exclude = [
     "docs/",
     "apidoc/",
+    "dev/",
+    "AGENTS.md",
     "CLAUDE.md",
     "CONTEXT-HANDOFF.md",
     "FEEDBACK.md",
@@ -20,11 +22,14 @@ exclude = [
     ".github/",
     ".workongoing",
     ".gitignore",
+    "codecov.yml",
     "Cross.toml",
     "justfile",
     "fuzz/",
     "reference-checks/",
     "benchmarks/",
+    "benches/",
+    "examples/",
     "GAIN-MAP-ARCHITECTURE.md",
     "tests/",
 ]

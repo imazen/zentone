@@ -179,7 +179,7 @@ fn bt1886_inv(l: f32, gamma: f32) -> f32 {
 
 /// `ST2084_to_Y`: PQ code value (full range) → cd/m².
 fn st2084_to_y(n: f32) -> f32 {
-    if !(n > 0.0) {
+    if n.is_nan() || n <= 0.0 {
         return 0.0;
     }
     let n = n.min(1.0);
@@ -190,7 +190,7 @@ fn st2084_to_y(n: f32) -> f32 {
 
 /// `Y_to_ST2084`: cd/m² → PQ code value (full range).
 fn y_to_st2084(c: f32) -> f32 {
-    if !(c > 0.0) {
+    if c.is_nan() || c <= 0.0 {
         return 0.0;
     }
     let c = c.min(PQ_C);
@@ -244,7 +244,7 @@ fn hlg_to_st2084_1000nits(hlg: f32) -> f32 {
 
 /// HLG OETF: scene-linear (`1/12` = nominal peak) → signal.
 fn hlg_oetf(x: f32) -> f32 {
-    if !(x > 0.0) {
+    if x.is_nan() || x <= 0.0 {
         return 0.0;
     }
     if x <= 1.0 / 12.0 {
@@ -256,7 +256,7 @@ fn hlg_oetf(x: f32) -> f32 {
 
 /// HLG inverse OETF: signal → scene-linear.
 fn hlg_eotf(v: f32) -> f32 {
-    if !(v > 0.0) {
+    if v.is_nan() || v <= 0.0 {
         return 0.0;
     }
     // Cap well above legal HLG super-white (~1.01) so `expf` never overflows to

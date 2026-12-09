@@ -252,7 +252,7 @@ pub fn hable_filmic(v: f32) -> f32 {
     const W: f32 = 11.2;
     const W_SCALE: f32 = 1.0 / partial(W);
     const HABLE_X_MAX: f32 = 65536.0;
-    if !(v > 0.0) {
+    if v.is_nan() || v <= 0.0 {
         return 0.0;
     }
     let vc = v.min(HABLE_X_MAX);

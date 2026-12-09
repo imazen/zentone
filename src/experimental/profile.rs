@@ -135,7 +135,7 @@ impl ToneMap for ProfileLuminance<'_> {
     #[inline]
     fn map_rgb(&self, rgb: [f32; 3]) -> [f32; 3] {
         let lum = rgb[0] * self.luma[0] + rgb[1] * self.luma[1] + rgb[2] * self.luma[2];
-        if !(lum > 1e-10) {
+        if lum.is_nan() || lum <= 1e-10 {
             return [0.0, 0.0, 0.0];
         }
         if !lum.is_finite() {

@@ -547,7 +547,7 @@ impl StreamingTonemapper {
 
     fn tonemap_pixel(&self, rgb: [f32; 3], local: &LocalParams) -> [f32; 3] {
         let lum = luminance_bt709(rgb[0], rgb[1], rgb[2]);
-        if !(lum > 0.0) {
+        if lum.is_nan() || lum <= 0.0 {
             return [self.config.shadow_lift.clamp(0.0, 1.0); 3];
         }
         if !lum.is_finite() {

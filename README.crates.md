@@ -15,7 +15,7 @@ HDR to SDR tone mapping curves in safe Rust. Classical curves (Hable, Narkowicz,
 
 zentone is a **curve library**, not a color pipeline. It expects linear-light f32 input and returns linear-light f32 output. Transfer-function decode/encode (PQ, HLG, sRGB), primary conversion, and ICC handling live elsewhere — `linear-srgb` for the math, `zenpixels-convert` for format negotiation. The `pipeline` module composes a few of those pieces into fused PQ/HLG → sRGB strip kernels for the common case. There's no codec dependency.
 
-> **Active development as of June 2026.** Public APIs may rename or reorganize through the next few minor releases; anything under the `experimental` feature is explicitly unstable and may change without semver bumps. Pin minor versions and read `CHANGELOG.md` before upgrading. The 0.2.0 release relocated `Bt2446A` (the production-best HDR→SDR curve per the 2026-06-22 shootout) to [`zenpixels-convert`](https://lib.rs/crates/zenpixels-convert), removed the bundled `HdrToSdr` wrapper in favor of the convert crate's richer pipeline (primary conversion + OKLch soft compression), and deprecated the channel-independent Reinhard family.
+> **Active development as of December 2026.** Public APIs may rename or reorganize through the next few minor releases; anything under the `experimental` feature is explicitly unstable and may change without semver bumps. Pin minor versions and read `CHANGELOG.md` before upgrading. The 0.2.0 release relocated `Bt2446A` (the production-best HDR→SDR curve per the 2026-06-22 shootout) to [`zenpixels-convert`](https://lib.rs/crates/zenpixels-convert), removed the bundled `HdrToSdr` wrapper in favor of the convert crate's richer pipeline (primary conversion + OKLch soft compression), and deprecated the channel-independent Reinhard family.
 
 ## Quick start
 
@@ -116,12 +116,13 @@ SIMD dispatch goes through [`archmage`](https://docs.rs/archmage) and [`magetype
 
 - `std` (default) — passes through to `linear-srgb`, `archmage`, and `magetypes`.
 - `avx512` (default) — gates the AVX-512 (`v4`) magetypes tier in `archmage` and `magetypes`. Disable to fall back to AVX2 as the top tier.
-- `experimental` — opt-in. Adds `Aces2OutputTransform`, `AdaptiveTonemapper`, `StreamingTonemapper`, `ProfileToneCurve`, and `detect_standard`. Light test coverage; APIs may change without semver bumps until stabilized.
+- `zenpixels` — opt-in. Adds `gainmap::normalized_linear_to_hlg_buffer`, streaming a `zenpixels::PixelView` row-by-row into a `BT.2100 HLG` `zenpixels::PixelBuf` (requires `zenpixels 0.6`).
+- `experimental` — opt-in. Adds `Aces2OutputTransform`, `Aces2DisplayTransform`, `aces` (ACEScct/ACEScc, ASC CDL, ACES 1.3 RGC), `AdaptiveTonemapper`, `StreamingTonemapper`, `ProfileToneCurve`, and `detect_standard`. Light test coverage; APIs may change without semver bumps until stabilized.
 
 ## Compatibility
 
 - **MSRV:** Rust 1.89, 2024 edition.
-- **CI:** Linux x86_64, Windows ARM64 (`windows-11-arm`), macOS Intel + Apple Silicon, i686-unknown-linux-gnu (via `cross`), `wasm32-wasip1` (unit tests under wasmtime), `wasm32-unknown-unknown` (build check), `thumbv7em-none-eabihf` (no_std build check).
+- **CI:** Linux x86_64, Windows ARM64 (`windows-11-arm`), macOS Apple Silicon, i686-unknown-linux-gnu (via `cross`), `wasm32-wasip1` (unit tests under wasmtime), `wasm32-unknown-unknown` (build check), `thumbv7em-none-eabihf` (no_std build check).
 
 ## Reference parity
 
