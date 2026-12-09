@@ -12,26 +12,6 @@ use zentone::*;
 /// All tonemapper configurations to test.
 fn all_tonemappers() -> Vec<(&'static str, Box<dyn ToneMap>)> {
     vec![
-        ("Reinhard", Box::new(ToneMapCurve::Reinhard)),
-        (
-            "ExtReinhard",
-            Box::new(ToneMapCurve::ExtendedReinhard {
-                l_max: 4.0,
-                luma: LUMA_BT709,
-            }),
-        ),
-        (
-            "ReinhardJodie",
-            Box::new(ToneMapCurve::ReinhardJodie { luma: LUMA_BT709 }),
-        ),
-        (
-            "TunedReinhard",
-            Box::new(ToneMapCurve::TunedReinhard {
-                content_max_nits: 4000.0,
-                display_max_nits: 250.0,
-                luma: LUMA_BT709,
-            }),
-        ),
         ("Narkowicz", Box::new(ToneMapCurve::Narkowicz)),
         ("HableFilmic", Box::new(ToneMapCurve::HableFilmic)),
         ("AcesAp1", Box::new(ToneMapCurve::AcesAp1)),
@@ -45,11 +25,22 @@ fn all_tonemappers() -> Vec<(&'static str, Box<dyn ToneMap>)> {
         ("AgxDefault", Box::new(ToneMapCurve::Agx(AgxLook::Default))),
         ("AgxPunchy", Box::new(ToneMapCurve::Agx(AgxLook::Punchy))),
         ("AgxGolden", Box::new(ToneMapCurve::Agx(AgxLook::Golden))),
+        (
+            "Mobius",
+            Box::new(ToneMapCurve::Mobius {
+                source_peak: 4.0,
+                knee: 0.30,
+            }),
+        ),
         ("Clamp", Box::new(ToneMapCurve::Clamp)),
         ("Bt2408", Box::new(Bt2408Tonemapper::new(4000.0, 1000.0))),
         (
             "Bt2408_MaxRgb",
             Box::new(Bt2408Tonemapper::max_rgb(4000.0, 1000.0)),
+        ),
+        (
+            "Bt2408_Ictcp",
+            Box::new(Bt2408Tonemapper::ictcp(4000.0, 1000.0)),
         ),
         ("Bt2446B", Box::new(Bt2446B::new(4000.0, 100.0))),
         ("Bt2446C", Box::new(Bt2446C::new(4000.0, 100.0))),

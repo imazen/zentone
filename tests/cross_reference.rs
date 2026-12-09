@@ -1,9 +1,4 @@
 #![allow(clippy::excessive_precision)]
-// The Reinhard family (`reinhard_simple`, `reinhard_extended`,
-// `reinhard_jodie`) is publicly deprecated as of the 2026-06-22 audited HDR→SDR
-// shootout (superseded by `Bt2446A`). These cross-reference tests still pin the
-// formulas against gainforge / published constants until the curves are removed.
-#![allow(deprecated)]
 //! Cross-reference tests verifying zentone's tone mapping curves against
 //! independently-extracted constants from gainforge (Radzivon Bartoshyk,
 //! BSD-3-Clause), the canonical Blender AgX, and the original Hable/
@@ -19,10 +14,11 @@
 //! If a test fails, the diff tells you which formula diverged and by how
 //! much, which usually points directly at the bug.
 
-use zentone::curves::{
-    aces_ap1, agx_tonemap, filmic_narkowicz, hable_filmic, reinhard_extended, reinhard_simple,
+use zentone::curves::{aces_ap1, agx_tonemap, filmic_narkowicz, hable_filmic};
+use zentone::{
+    AgxLook, Bt2408Tonemapper, CompiledFilmicSpline, FilmicSplineConfig, LUMA_BT709, LUMA_BT2020,
+    ToneMap, ToneMapCurve,
 };
-use zentone::{AgxLook, LUMA_BT709, ToneMap, ToneMapCurve};
 
 const TOL: f32 = 1e-6;
 
@@ -243,86 +239,34 @@ fn agx_curve_dispatch_matches_direct() {
 }
 
 // ============================================================================
-// Reinhard variants
-// ============================================================================
-
-#[test]
-fn reinhard_simple_is_x_over_1_plus_x() {
-    for &x in &SCALAR_SWEEP {
-        let expected = x / (1.0 + x);
-        assert_close(
-            reinhard_simple(x),
-            expected,
-            &format!("reinhard_simple({x})"),
-        );
-    }
-}
-
-#[test]
-fn reinhard_extended_is_standard_formula() {
-    for &h in &[2.0_f32, 4.0, 8.0] {
-        for &x in &SCALAR_SWEEP {
-            let h2 = h * h;
-            let expected = x * (1.0 + x / h2) / (1.0 + x);
-            assert_close(
-                reinhard_extended(x, h),
-                expected,
-                &format!("reinhard_extended({x}, {h})"),
-            );
-        }
-    }
-}
-
-// ============================================================================
-// ToneMapCurve dispatch — all luma-carrying variants use BT.709 consistently
+// Luma-carrying tonemappers — BT.709 vs BT.2020 luma actually takes effect
 // ============================================================================
 
 #[test]
 fn all_luma_variants_use_bt709_consistently() {
-    // For curves that carry luma, verify they produce different output
-    // from the same curve with BT.2020 luma — proving the stored luma
-    // is actually used and not hardcoded.
-    let curves_709 = [
-        ToneMapCurve::ExtendedReinhard {
-            l_max: 4.0,
-            luma: LUMA_BT709,
-        },
-        ToneMapCurve::ReinhardJodie { luma: LUMA_BT709 },
-        ToneMapCurve::TunedReinhard {
-            content_max_nits: 4000.0,
-            display_max_nits: 250.0,
-            luma: LUMA_BT709,
-        },
+    let curves_709: [Box<dyn ToneMap>; 2] = [
+        Box::new(Bt2408Tonemapper::with_luma(4000.0, 1000.0, LUMA_BT709)),
+        Box::new(CompiledFilmicSpline::with_luma(
+            &FilmicSplineConfig::default(),
+            LUMA_BT709,
+        )),
     ];
-    let curves_2020 = [
-        ToneMapCurve::ExtendedReinhard {
-            l_max: 4.0,
-            luma: zentone::LUMA_BT2020,
-        },
-        ToneMapCurve::ReinhardJodie {
-            luma: zentone::LUMA_BT2020,
-        },
-        ToneMapCurve::TunedReinhard {
-            content_max_nits: 4000.0,
-            display_max_nits: 250.0,
-            luma: zentone::LUMA_BT2020,
-        },
+    let curves_2020: [Box<dyn ToneMap>; 2] = [
+        Box::new(Bt2408Tonemapper::with_luma(4000.0, 1000.0, LUMA_BT2020)),
+        Box::new(CompiledFilmicSpline::with_luma(
+            &FilmicSplineConfig::default(),
+            LUMA_BT2020,
+        )),
     ];
 
-    // Use a highly chromatic input so luma divergence is visible.
     let rgb = [0.1_f32, 0.9, 0.05];
-    for (c709, c2020) in curves_709.iter().zip(curves_2020.iter()) {
+    for (idx, (c709, c2020)) in curves_709.iter().zip(curves_2020.iter()).enumerate() {
         let out_709 = c709.map_rgb(rgb);
         let out_2020 = c2020.map_rgb(rgb);
-        let mut any_diff = false;
-        for i in 0..3 {
-            if (out_709[i] - out_2020[i]).abs() > 1e-5 {
-                any_diff = true;
-            }
-        }
+        let any_diff = (0..3).any(|i| (out_709[i] - out_2020[i]).abs() > 1e-5);
         assert!(
             any_diff,
-            "curve {c709:?} produced identical output for BT.709 vs BT.2020 luma"
+            "curve[{idx}] produced identical output for BT.709 vs BT.2020 luma"
         );
     }
 }

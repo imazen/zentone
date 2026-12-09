@@ -26,29 +26,6 @@ struct CurveCase {
 fn all_curves() -> Vec<CurveCase> {
     vec![
         CurveCase {
-            name: "Reinhard",
-            curve: Box::new(ToneMapCurve::Reinhard),
-        },
-        CurveCase {
-            name: "ExtReinhard",
-            curve: Box::new(ToneMapCurve::ExtendedReinhard {
-                l_max: 4.0,
-                luma: LUMA_BT709,
-            }),
-        },
-        CurveCase {
-            name: "ReinhardJodie",
-            curve: Box::new(ToneMapCurve::ReinhardJodie { luma: LUMA_BT709 }),
-        },
-        CurveCase {
-            name: "TunedReinhard",
-            curve: Box::new(ToneMapCurve::TunedReinhard {
-                content_max_nits: 4000.0,
-                display_max_nits: 250.0,
-                luma: LUMA_BT709,
-            }),
-        },
-        CurveCase {
             name: "Narkowicz",
             curve: Box::new(ToneMapCurve::Narkowicz),
         },
@@ -78,6 +55,13 @@ fn all_curves() -> Vec<CurveCase> {
         CurveCase {
             name: "AgxGolden",
             curve: Box::new(ToneMapCurve::Agx(AgxLook::Golden)),
+        },
+        CurveCase {
+            name: "Mobius",
+            curve: Box::new(ToneMapCurve::Mobius {
+                source_peak: 4.0,
+                knee: 0.30,
+            }),
         },
         CurveCase {
             name: "Clamp",
@@ -243,18 +227,18 @@ fn hdr_moderate_in_range() {
     }
 }
 
-/// BT.2390 scene-linear at NORMALIZED input [0.5, 0.5, 0.5] should
-/// produce output in [0, target_peak/source_peak].
+/// BT.2390 PQ-domain at content-normalized input [0.5, 0.5, 0.5] should
+/// produce display-normalized output in [0, 1].
 #[test]
 fn bt2390_normalized_input_in_range() {
     let curve = ToneMapCurve::Bt2390 {
-        source_peak: 4.0,
-        target_peak: 1.0,
+        source_peak: 1000.0,
+        target_peak: 203.0,
     };
     let out = curve.map_rgb([0.5, 0.5, 0.5]);
     for (i, c) in out.iter().enumerate() {
         assert!(
-            c.is_finite() && *c >= 0.0 && *c <= 0.26,
+            c.is_finite() && (0.0..=1.0).contains(c),
             "Bt2390 normalized: channel {i} out of range: {c}"
         );
     }

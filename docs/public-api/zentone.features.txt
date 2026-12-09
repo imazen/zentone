@@ -1,5 +1,5 @@
 # zentone public API — additions from non-default features
-# features: avx512,experimental,hdr-shootout,std,zenpixels,zenpixels-convert
+# features: avx512,experimental,std
 # (regenerated on every `cargo test` by zenutils-apidoc; ZEN_API_DOC=check verifies, =off skips).
 # Encodings: crate-name prefix stripped; auto traits collapse to a
 # count + exceptions; trait impls collapse to one roster line per
@@ -10,21 +10,20 @@
 ## summary
 #
 #   pub modules                                 4
-#   pub types (struct/enum/trait/alias)        23
-#   pub consts/statics                         39
-#   free functions                             22
+#   pub types (struct/enum/trait/alias)        20
+#   pub consts/statics                         34
+#   free functions                             21
 #   inherent methods                           58
 #   struct fields                              46
 #   enum variants                              10
-#   trait roster entries (type × trait)        87
-#   auto-trait-complete types                  21
+#   trait roster entries (type × trait)        61
+#   auto-trait-complete types                  18
 #
 # per-module pub lines:
-#   (root)                           10
+#   (root)                            2
 #   experimental                    191
-#   gainmap                           1
 
-## items (186 lines)
+## items (177 lines)
 
 pub mod experimental
 pub mod experimental::aces
@@ -203,26 +202,9 @@ pub fn experimental::StreamingTonemapper::row_stride(&self) -> usize
 pub fn experimental::StreamingTonemapper::rows_ready(&self) -> u32
 pub const experimental::ACES_OUTPUT_TRANSFORM_IDS: [&str; 54]
 pub const experimental::DCDM_LINEAR_SCALE: f32
-pub fn gainmap::normalized_linear_to_hlg_buffer(zenpixels::pixel::view::PixelView<'_>, f32, f32) -> core::option::Option<zenpixels::pixel::buf::PixelBuf>
-pub struct Bt2408PipelineManaged
-pub const fn Bt2408PipelineManaged::space(&self) -> EetfSpace
-pub const fn Bt2408Tonemapper::pipeline_managed() -> Bt2408PipelineManaged
-pub const fn Bt2408Tonemapper::pipeline_managed_with_space(EetfSpace) -> Bt2408PipelineManaged
-pub const fn Bt2446B::pipeline_managed() -> Bt2446BPipelineManaged
-pub struct Bt2446BPipelineManaged
-pub const fn Bt2446C::pipeline_managed() -> Bt2446CPipelineManaged
-pub struct Bt2446CPipelineManaged
 
-## trait impls (27 types)
+## trait impls (19 types)
 
-Bt2408PipelineManaged: Clone, Copy, Debug, Default, Eq, PartialEq, zenpixels_convert::tonemap::tone_mapper::ToneMapper
-Bt2408Tonemapper: zenpixels_convert::tonemap::tone_mapper::ToneMapper
-Bt2446B: zenpixels_convert::tonemap::tone_mapper::ToneMapper
-Bt2446BPipelineManaged: Clone, Copy, Debug, Default, Eq, PartialEq, zenpixels_convert::tonemap::tone_mapper::ToneMapper
-Bt2446C: zenpixels_convert::tonemap::tone_mapper::ToneMapper
-Bt2446CPipelineManaged: Clone, Copy, Debug, Default, Eq, PartialEq, zenpixels_convert::tonemap::tone_mapper::ToneMapper
-CompiledFilmicSpline: zenpixels_convert::tonemap::tone_mapper::ToneMapper
-curves::ToneMapCurve: zenpixels_convert::tonemap::tone_mapper::ToneMapper
 experimental::Aces2Config: Clone, Copy, Debug, Default, PartialEq
 experimental::Aces2DisplayEncoding: Clone, Copy, Debug, Default, PartialEq
 experimental::Aces2DisplayTransform: Clone, Debug, ToneMap
@@ -245,4 +227,4 @@ experimental::detect::DetectedParams: Clone, Debug
 
 ## auto traits
 
-21 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+18 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe

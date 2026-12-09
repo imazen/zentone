@@ -10,26 +10,6 @@ use zentone::*;
 
 fn all_configs() -> Vec<(&'static str, Box<dyn ToneMap>)> {
     vec![
-        ("Reinhard", Box::new(ToneMapCurve::Reinhard)),
-        (
-            "ExtReinhard",
-            Box::new(ToneMapCurve::ExtendedReinhard {
-                l_max: 4.0,
-                luma: LUMA_BT709,
-            }),
-        ),
-        (
-            "ReinhardJodie",
-            Box::new(ToneMapCurve::ReinhardJodie { luma: LUMA_BT709 }),
-        ),
-        (
-            "TunedReinhard",
-            Box::new(ToneMapCurve::TunedReinhard {
-                content_max_nits: 4000.0,
-                display_max_nits: 250.0,
-                luma: LUMA_BT709,
-            }),
-        ),
         ("Narkowicz", Box::new(ToneMapCurve::Narkowicz)),
         ("HableFilmic", Box::new(ToneMapCurve::HableFilmic)),
         ("AcesAp1", Box::new(ToneMapCurve::AcesAp1)),
@@ -43,11 +23,22 @@ fn all_configs() -> Vec<(&'static str, Box<dyn ToneMap>)> {
         ("AgxDefault", Box::new(ToneMapCurve::Agx(AgxLook::Default))),
         ("AgxPunchy", Box::new(ToneMapCurve::Agx(AgxLook::Punchy))),
         ("AgxGolden", Box::new(ToneMapCurve::Agx(AgxLook::Golden))),
+        (
+            "Mobius",
+            Box::new(ToneMapCurve::Mobius {
+                source_peak: 4.0,
+                knee: 0.30,
+            }),
+        ),
         ("Clamp", Box::new(ToneMapCurve::Clamp)),
         ("Bt2408", Box::new(Bt2408Tonemapper::new(4000.0, 1000.0))),
         (
             "Bt2408_MaxRgb",
             Box::new(Bt2408Tonemapper::max_rgb(4000.0, 1000.0)),
+        ),
+        (
+            "Bt2408_Ictcp",
+            Box::new(Bt2408Tonemapper::ictcp(4000.0, 1000.0)),
         ),
         ("Bt2446B", Box::new(Bt2446B::new(4000.0, 100.0))),
         ("Bt2446C", Box::new(Bt2446C::new(4000.0, 100.0))),
@@ -248,79 +239,5 @@ fn dyn_tonemap_matches_concrete_all_configs() {
         obj.map_row(&mut via_dyn, 3);
 
         assert_eq!(via_concrete, via_dyn, "{name}: dyn dispatch != concrete");
-    }
-}
-
-// ============================================================================
-// Custom pipeline: compose apply_matrix + soft_clip manually
-// ============================================================================
-
-#[test]
-fn custom_pipeline_gamut_convert_and_soft_clip() {
-    use zentone::gamut::*;
-
-    // Simulate: linear BT.2020 HDR → Reinhard → BT.709 → soft_clip
-    let bt2020_pixels: Vec<f32> = (0..16)
-        .flat_map(|i| {
-            let t = i as f32 / 15.0;
-            [t * 2.0, (1.0 - t) * 1.5, t * t]
-        })
-        .collect();
-
-    let tm = ToneMapCurve::Reinhard;
-    let mut tonemapped = bt2020_pixels.clone();
-    tm.map_row(&mut tonemapped, 3);
-
-    for chunk in tonemapped.as_chunks_mut::<3>().0 {
-        let rgb = apply_matrix(&BT2020_TO_BT709, [chunk[0], chunk[1], chunk[2]]);
-        let clipped = if is_out_of_gamut(rgb) {
-            soft_clip(rgb)
-        } else {
-            rgb
-        };
-        chunk[0] = clipped[0];
-        chunk[1] = clipped[1];
-        chunk[2] = clipped[2];
-    }
-
-    // All output must be in [0, 1]
-    for (i, &v) in tonemapped.iter().enumerate() {
-        assert!(
-            (0.0..=1.0).contains(&v),
-            "custom pipeline: [{i}] = {v} out of [0,1]"
-        );
-    }
-}
-
-// ============================================================================
-// Full PQ pipeline with every tonemapper
-// ============================================================================
-
-#[test]
-fn pq_pipeline_all_tonemappers_in_range() {
-    use zentone::TonemapScratch;
-    use zentone::pipeline::tonemap_pq_row_simd;
-
-    // 16 neutral PQ gray ramp pixels
-    let mut pq_row: Vec<[f32; 3]> = Vec::with_capacity(16);
-    for i in 0..16 {
-        let nits = 4000.0 * (i as f32 / 15.0);
-        let pq = linear_srgb::default::linear_to_pq(nits / 10000.0);
-        pq_row.push([pq, pq, pq]);
-    }
-
-    let mut scratch = TonemapScratch::new();
-    for (name, tm) in all_configs() {
-        let mut out = vec![[0.0_f32; 3]; pq_row.len()];
-        tonemap_pq_row_simd(&mut scratch, &pq_row, &mut out, tm.as_ref());
-
-        for (i, px) in out.iter().enumerate() {
-            for (ch, &v) in px.iter().enumerate() {
-                assert!(
-                    v.is_finite() && (-1e-6..=1.0 + 1e-6).contains(&v),
-                    "{name}: PQ pipeline [{i}][{ch}] = {v}"
-                );
-            }
-        }
     }
 }

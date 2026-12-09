@@ -293,11 +293,6 @@ impl ToneMap for Bt2446C {
             [v3, neon, wasm128, scalar]
         );
     }
-
-    #[inline]
-    fn input_peak_nits(&self) -> Option<f32> {
-        Some(self.hdr_peak_nits)
-    }
 }
 
 #[cfg(test)]

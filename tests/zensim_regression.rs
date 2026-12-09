@@ -87,10 +87,8 @@ fn compute_zensim(a: &[f32], b: &[f32], _width: usize, _height: usize) -> f32 {
 /// Generated 2026-04-12 on Ryzen 9 7950X. Any change > 2.0 in score
 /// indicates a behavioral regression in that tonemapper.
 const GOLDEN_SCORES: &[(&str, f32)] = &[
-    ("Reinhard", 100.0),
-    ("ExtReinhard", 82.1),
+    ("HableFilmic", 100.0),
     ("Narkowicz", 63.4),
-    ("HableFilmic", 94.0),
     ("AcesAp1", 79.7),
     ("AgxDefault", 44.8),
     ("Bt2408_YRGB", 49.5),
@@ -107,17 +105,6 @@ struct NamedTm {
 
 fn all_tonemappers() -> Vec<NamedTm> {
     vec![
-        NamedTm {
-            name: "Reinhard",
-            tm: Box::new(ToneMapCurve::Reinhard),
-        },
-        NamedTm {
-            name: "ExtReinhard",
-            tm: Box::new(ToneMapCurve::ExtendedReinhard {
-                l_max: 4.0,
-                luma: LUMA_BT709,
-            }),
-        },
         NamedTm {
             name: "Narkowicz",
             tm: Box::new(ToneMapCurve::Narkowicz),
@@ -161,8 +148,8 @@ fn all_tonemappers() -> Vec<NamedTm> {
 fn perceptual_regression_all_tonemappers() {
     let hdr = generate_test_image();
 
-    // Generate reference (Reinhard)
-    let reference = tonemap_image(&ToneMapCurve::Reinhard, &hdr);
+    // Generate reference (HableFilmic)
+    let reference = tonemap_image(&ToneMapCurve::HableFilmic, &hdr);
 
     println!("\n=== Zensim Perceptual Regression Scores ===");
     println!("{:<16} {:>8} {:>8}", "Curve", "Score", "Status");

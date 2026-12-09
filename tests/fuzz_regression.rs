@@ -186,11 +186,11 @@ fn zentone25_seeds_target_bt2446b() {
     }
 }
 
-/// The #21 seed selects `ExtendedReinhard` (`data[0] % 14 == 1`). This pins
-/// the variant table so a renumbering cannot silently retarget the seed to a
-/// different curve and defuse the regression.
+/// The #21 seed selects variant slot 1 (`data[0] % 14 == 1`, formerly
+/// `ExtendedReinhard`, now `Bt2408Tonemapper::max_rgb`). Keep the modulus
+/// pinned and verify finite output on the extreme seed pixel.
 #[test]
-fn zentone21_seed_targets_extended_reinhard() {
+fn zentone21_seed_stays_finite_on_slot_1() {
     let seed = regression_dir().join("fuzz_curves_extreme_reinhard_zentone21");
     let data = fs::read(&seed).expect("read #21 seed");
     assert_eq!(
@@ -200,7 +200,7 @@ fn zentone21_seed_targets_extended_reinhard() {
     assert_eq!(
         data[0] % FUZZ_CURVE_VARIANTS,
         1,
-        "#21 seed no longer selects ExtendedReinhard"
+        "#21 seed no longer maps to slot 1"
     );
     let curve = fuzz_curve_for_variant(1);
     // The seed's own first pixel (huge finite luminance plus a large negative

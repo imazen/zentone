@@ -5,8 +5,6 @@
 //! `RGBA`, `BGRA`), transfers (PQ, HLG), primaries (BT.2020, Display P3,
 //! BT.709), baked vs pipeline-managed peaks, and cooperative cancellation.
 
-#![cfg(feature = "zenpixels-convert")]
-
 use std::sync::Arc;
 
 use enough::StopReason;

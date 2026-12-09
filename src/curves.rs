@@ -7,147 +7,10 @@
 use crate::ToneMap;
 use crate::math::{log2f, powf};
 
-// ============================================================================
-// Simple per-channel curves
-// ============================================================================
-
-/// Simple per-channel Reinhard: `x / (1 + x)`.
-///
-/// Negative input is clamped to 0 (linear light is non-negative).
-///
-/// # Deprecated
-///
-/// Naive channel-independent global Reinhard with no display adaptation,
-/// no peak-luminance awareness, and no chroma correction. The 2026-06-22
-/// audited HDR→SDR shootout (76 imazen-26 gain-mapped samples × 20 curves
-/// × 4 peak methods, scored with ΔE2000 + OKLab Euclidean ΔE against the
-/// producer SDR base) crowned `Bt2446A` as the
-/// production-best HDR→SDR curve, winning mean ΔE2000 by 2-5× over every
-/// other curve tested. The Reinhard family was not tested directly but is
-/// curve-class-equivalent — channel-independent global Reinhard variants
-/// are uniformly worse than the YCbCr-saturation-corrected Bt2446A on
-/// saturated content. Findings:
-/// `benchmarks/shootout_2026-06-22_findings_v2.md`. Use
-/// `zenpixels_convert::hdr::Bt2446A` for production HDR→SDR mapping.
-/// Removal queued for the next zentone breaking release.
-#[deprecated(
-    since = "0.1.0",
-    note = "naive channel-independent Reinhard — superseded by Bt2446A per the 2026-06-22 audited HDR→SDR shootout (Bt2446A wins mean ΔE2000 by 2-5x). Use `zenpixels_convert::hdr::Bt2446A`. Removal queued for the next zentone breaking release."
-)]
-#[doc(hidden)]
-#[inline]
-pub fn reinhard_simple(x: f32) -> f32 {
-    if x <= 0.0 {
-        return 0.0;
-    }
-    x / (1.0 + x)
-}
-
 /// Clamp tone map: clamps to `[0, 1]`.
 #[inline]
 pub(crate) fn clamp_tonemap(x: f32) -> f32 {
     x.clamp(0.0, 1.0)
-}
-
-/// Extended Reinhard with max luminance.
-///
-/// `L_out = L_in * (1 + L_in / L_max²) / (1 + L_in)`.
-///
-/// # Deprecated
-///
-/// Channel-independent extended Reinhard. Carries a `L_max` knob but still
-/// lacks chroma correction and display-aware peak handling. The 2026-06-22
-/// audited HDR→SDR shootout crowned `Bt2446A` as the
-/// production-best HDR→SDR curve, winning mean ΔE2000 by 2-5× over every
-/// other curve tested. The Reinhard family was not tested directly but is
-/// curve-class-equivalent — channel-independent global Reinhard variants
-/// are uniformly worse than the YCbCr-saturation-corrected Bt2446A on
-/// saturated content. Findings:
-/// `benchmarks/shootout_2026-06-22_findings_v2.md`. Use
-/// `zenpixels_convert::hdr::Bt2446A` for production HDR→SDR mapping.
-/// Removal queued for the next zentone breaking release.
-#[deprecated(
-    since = "0.1.0",
-    note = "channel-independent extended Reinhard — superseded by Bt2446A per the 2026-06-22 audited HDR→SDR shootout (Bt2446A wins mean ΔE2000 by 2-5x). Use `zenpixels_convert::hdr::Bt2446A`. Removal queued for the next zentone breaking release."
-)]
-#[doc(hidden)]
-#[inline]
-pub fn reinhard_extended(l_in: f32, l_max: f32) -> f32 {
-    if l_in <= 0.0 {
-        return 0.0;
-    }
-    let l_max_sq = l_max * l_max;
-    // Reassociated from `l_in * (1 + l_in/l_max_sq) / (1 + l_in)` to keep every
-    // intermediate finite for large finite `l_in`. The original numerator
-    // `l_in * (1 + l_in/l_max_sq)` grows like l_in² and overflows f32 to +Inf
-    // around l_in ≳ 1e19, which then propagates as ±Inf through the caller's
-    // `rgb * scale` (the NaN/Inf-output fuzz failure, zentone#21). This form
-    // factors out `l_in/(1 + l_in)` (bounded ≤ 1) first, so the product only
-    // reaches ~l_in/l_max_sq — finite for all finite l_in. Algebraically
-    // identical; differs only by ≤1 ULP in the normal range.
-    (l_in / (1.0 + l_in)) * (1.0 + l_in / l_max_sq)
-}
-
-/// Reinhard-Jodie tone mapping (per-channel and luminance-based blend).
-///
-/// # Deprecated
-///
-/// Reinhard-Jodie blends a per-channel Reinhard with a luminance-scaled
-/// Reinhard; it improves hue stability over plain per-channel Reinhard
-/// but still has no display adaptation, no peak-luminance awareness, and
-/// no YCbCr-domain chroma correction. The 2026-06-22 audited HDR→SDR
-/// shootout crowned `Bt2446A` as the production-best
-/// HDR→SDR curve, winning mean ΔE2000 by 2-5× over every other curve
-/// tested. The Reinhard family was not tested directly but is
-/// curve-class-equivalent — channel-independent global Reinhard variants
-/// are uniformly worse than the YCbCr-saturation-corrected Bt2446A on
-/// saturated content. Findings:
-/// `benchmarks/shootout_2026-06-22_findings_v2.md`. Use
-/// `zenpixels_convert::hdr::Bt2446A` for production HDR→SDR mapping.
-/// Removal queued for the next zentone breaking release.
-#[deprecated(
-    since = "0.1.0",
-    note = "Reinhard-Jodie has no display adaptation or chroma correction — superseded by Bt2446A per the 2026-06-22 audited HDR→SDR shootout (Bt2446A wins mean ΔE2000 by 2-5x). Use `zenpixels_convert::hdr::Bt2446A`. Removal queued for the next zentone breaking release."
-)]
-#[doc(hidden)]
-pub fn reinhard_jodie(rgb: [f32; 3], luma_coeffs: [f32; 3]) -> [f32; 3] {
-    // Clamp to non-negative linear light and clamp the result to [0, 1],
-    // matching the SIMD row path (`simd::reinhard_jodie_3_tier`, which does
-    // `.max(zero)` on inputs and `.min(one).max(zero)` on output). Without this
-    // the scalar and SIMD paths diverged on negative input (zentone#21 sweep).
-    let rgb = [rgb[0].max(0.0), rgb[1].max(0.0), rgb[2].max(0.0)];
-    let luma = rgb[0] * luma_coeffs[0] + rgb[1] * luma_coeffs[1] + rgb[2] * luma_coeffs[2];
-    if luma <= 0.0 {
-        return [0.0, 0.0, 0.0];
-    }
-    let luma_scale = 1.0 / (1.0 + luma);
-    let mut out = [0.0f32; 3];
-    for i in 0..3 {
-        let tv = rgb[i] / (1.0 + rgb[i]);
-        // Inputs are clamped non-negative above, so the expression is finite;
-        // `clamp` is equivalent to `.min(1.0).max(0.0)` here (no NaN to differ
-        // on) and matches the SIMD path's [0, 1] output range.
-        out[i] = ((1.0 - tv) * (rgb[i] * luma_scale) + tv * tv).clamp(0.0, 1.0);
-    }
-    out
-}
-
-/// Tuned Reinhard with display-aware parameters.
-///
-/// Derived from content and display peak luminance (nits), with a reference
-/// white of 203 nits. Internal; used by `ToneMapCurve::TunedReinhard`.
-pub(crate) fn tuned_reinhard(luma: f32, content_max: f32, display_max: f32) -> f32 {
-    let white_point = 203.0_f32;
-    let ld = content_max / white_point;
-    let w_a = (display_max / white_point) / (ld * ld);
-    let w_b = 1.0 / (display_max / white_point);
-    // Avoid `w_b * luma` overflowing to +Inf before `w_a * luma` on extreme finite inputs
-    // (`[2e38; 3]` would otherwise collapse to 0.0 instead of asymptoting to `w_a / w_b`).
-    let l = luma.max(0.0);
-    if l > 1.0e15 {
-        return w_a / w_b;
-    }
-    (1.0 + w_a * l) / (1.0 + w_b * l)
 }
 
 // ============================================================================
@@ -403,67 +266,101 @@ fn agx_apply_look(rgb: [f32; 3], look: AgxLook) -> [f32; 3] {
 }
 
 // ============================================================================
-// BT.2390 EETF
+// BT.2390-12 §5.4.1 PQ-domain EETF
 // ============================================================================
 
-/// BT.2390 EETF (EOTF-based tone mapping) in scene-linear domain.
+/// ITU-R BT.2390-12 §5.4.1 PQ-domain EETF (linear cd/m² in → linear cd/m² out).
 ///
-/// Maps scene-linear input with a given source peak to a lower target peak
-/// using the reference Hermite-spline EETF from ITU-R BT.2390.
+/// Maps linear luminance `nits` from `[0, source_peak_nits]` to
+/// `[0, target_peak_nits]` using the reference ST.2084 PQ-domain Hermite
+/// spline EETF from ITU-R BT.2390-12 §5.4.1.
+///
+/// For RGB pixels with chromaticity-preserving `ICtCp`, `MaxRgb`, or `Yrgb`
+/// application spaces, use [`Bt2408Tonemapper`](crate::Bt2408Tonemapper).
 #[inline]
-pub fn bt2390_tonemap(scene_linear: f32, source_peak: f32, target_peak: f32) -> f32 {
-    bt2390_tonemap_ext(scene_linear, source_peak, target_peak, None)
+pub fn bt2390_tonemap(nits: f32, source_peak_nits: f32, target_peak_nits: f32) -> f32 {
+    bt2390_tonemap_ext(nits, source_peak_nits, target_peak_nits, None)
 }
 
-/// BT.2390 EETF with optional min-luminance black-crush correction.
+/// ITU-R BT.2390-12 §5.4.1 PQ-domain EETF with optional target display black
+/// level (`display_min_nits` in cd/m²).
 ///
-/// The `min_lum` term adds `e3 = min_lum * (1 - e2)^4 + e2`, lifting near-black
-/// values to preserve shadow detail.
-///
-/// **Input domain:** `scene_linear` is in `[0, 1]`, already normalized so
-/// that 1.0 = source peak. The `source_peak` and `target_peak` parameters
-/// configure the knee and output scaling but do NOT rescale the input.
-/// For scene-linear nits, normalize before calling:
-/// `bt2390_tonemap(nits / source_nits, source_nits, target_nits)`.
+/// Implements Steps 1–5 of ITU-R BT.2390-12 §5.4.1:
+/// 1. Convert linear cd/m² (`nits / 10_000`) via ST.2084 PQ OETF and normalize
+///    to `E1 ∈ [0, 1]` over `[0, PQ(source_peak_nits)]`.
+/// 2. Compute `maxLum = PQ(target_peak_nits) / PQ(source_peak_nits)` and
+///    `KS = max(0, 1.5 * maxLum - 0.5)`.
+/// 3. Apply identity for `E1 < KS` and the `C¹` Hermite roll-off to `maxLum`
+///    for `KS ≤ E1 ≤ 1`.
+/// 4. If `display_min_nits` is `Some(l_min)`, apply `E3 = E2 + minLum · (1 - E2)^4`.
+/// 5. Denormalize back to PQ and decode via ST.2084 PQ EOTF to cd/m².
 #[inline]
 pub fn bt2390_tonemap_ext(
-    scene_linear: f32,
-    source_peak: f32,
-    target_peak: f32,
-    min_lum: Option<f32>,
+    nits: f32,
+    source_peak_nits: f32,
+    target_peak_nits: f32,
+    display_min_nits: Option<f32>,
 ) -> f32 {
-    let e1 = scene_linear.clamp(0.0, 1.0);
-    if source_peak <= target_peak {
-        return e1;
+    if nits.is_nan()
+        || !source_peak_nits.is_finite()
+        || !target_peak_nits.is_finite()
+        || source_peak_nits <= 0.0
+        || target_peak_nits <= 0.0
+    {
+        return 0.0;
+    }
+    let l_min = display_min_nits
+        .filter(|m| m.is_finite() && *m > 0.0)
+        .unwrap_or(0.0);
+    if nits <= 0.0 && l_min == 0.0 {
+        return 0.0;
+    }
+    if source_peak_nits <= target_peak_nits && l_min == 0.0 {
+        return nits.clamp(0.0, target_peak_nits);
     }
 
-    let ks = (1.5 * target_peak / source_peak - 0.5).clamp(0.0, 1.0);
-    let e2 = if e1 < ks {
+    let pq_src = linear_srgb::default::linear_to_pq((source_peak_nits / 10000.0).clamp(0.0, 1.0));
+    if pq_src <= 0.0 {
+        return 0.0;
+    }
+    let inv_pq_src = 1.0 / pq_src;
+    let e1 = (linear_srgb::default::linear_to_pq((nits.max(0.0) / 10000.0).min(1.0)) * inv_pq_src)
+        .clamp(0.0, 1.0);
+    let max_lum =
+        (linear_srgb::default::linear_to_pq((target_peak_nits / 10000.0).clamp(0.0, 1.0))
+            * inv_pq_src)
+            .clamp(0.0, 1.0);
+    let min_lum = if l_min > 0.0 {
+        (linear_srgb::default::linear_to_pq((l_min / 10000.0).clamp(0.0, 1.0)) * inv_pq_src)
+            .clamp(0.0, max_lum)
+    } else {
+        0.0
+    };
+
+    let ks = (1.5 * max_lum - 0.5).clamp(0.0, 1.0);
+    let e2 = if e1 < ks || ks >= 1.0 {
         e1
     } else {
-        let t = (e1 - ks) / (1.0 - ks);
+        let one_minus_ks = 1.0 - ks;
+        let t = ((e1 - ks) / one_minus_ks).clamp(0.0, 1.0);
         let t2 = t * t;
         let t3 = t2 * t;
-        let p0 = ks;
-        let p1 = 1.0_f32;
-        let m0 = 1.0 - ks;
-        let m1 = 0.0_f32;
         let a = 2.0 * t3 - 3.0 * t2 + 1.0;
         let b = t3 - 2.0 * t2 + t;
         let c = -2.0 * t3 + 3.0 * t2;
-        let d = t3 - t2;
-        a * p0 + b * m0 + c * p1 + d * m1
+        a * ks + b * one_minus_ks + c * max_lum
     };
 
-    let e3 = if let Some(ml) = min_lum {
-        let one_minus_e2 = 1.0 - e2;
-        let one_minus_e2_2 = one_minus_e2 * one_minus_e2;
-        ml * (one_minus_e2_2 * one_minus_e2_2) + e2
+    let e3 = if min_lum > 0.0 {
+        let om = 1.0 - e2;
+        let om2 = om * om;
+        e2 + min_lum * (om2 * om2)
     } else {
         e2
     };
 
-    e3 * target_peak / source_peak
+    let e4 = (e3 * pq_src).clamp(0.0, 1.0);
+    (linear_srgb::default::pq_to_linear(e4) * 10000.0).clamp(0.0, target_peak_nits)
 }
 
 // ============================================================================
@@ -576,29 +473,6 @@ pub(crate) fn mobius_apply(x: f32, c: MobiusCoeffs) -> f32 {
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum ToneMapCurve {
-    /// Simple per-channel Reinhard: `x / (1 + x)`.
-    Reinhard,
-    /// Extended Reinhard with max luminance.
-    ExtendedReinhard {
-        /// Maximum expected luminance.
-        l_max: f32,
-        /// RGB→luminance weights.
-        luma: [f32; 3],
-    },
-    /// Reinhard-Jodie (luminance-aware per-channel).
-    ReinhardJodie {
-        /// RGB→luminance weights.
-        luma: [f32; 3],
-    },
-    /// Tuned Reinhard with display-aware weights (content/display peak nits).
-    TunedReinhard {
-        /// Content peak luminance in nits.
-        content_max_nits: f32,
-        /// Display peak luminance in nits.
-        display_max_nits: f32,
-        /// RGB→luminance weights.
-        luma: [f32; 3],
-    },
     /// Narkowicz filmic (ACES-inspired S-curve).
     ///
     /// **Input must be pre-exposed scene-linear** with scene mid-grey
@@ -613,15 +487,19 @@ pub enum ToneMapCurve {
     HableFilmic,
     /// ACES AP1 RRT+ODT fit.
     AcesAp1,
-    /// BT.2390 EETF in scene-linear domain.
+    /// ITU-R BT.2390-12 §5.4.1 per-channel PQ-domain EETF.
     ///
-    /// **Input must be normalized** to `[0, 1]` where `1.0 = source_peak`.
-    /// Passing raw HDR linear-light values (e.g. nits/10000) without
-    /// dividing by `source_peak` produces out-of-domain results.
+    /// `source_peak` and `target_peak` are peak luminances in cd/m² (nits),
+    /// e.g. `1000.0` and `203.0`. Input is content-normalized linear RGB
+    /// (`1.0 = source_peak` nits); output is display-normalized linear RGB
+    /// (`1.0 = target_peak` nits, in `[0, 1]`).
+    ///
+    /// For `ICtCp` (ITU-R BT.2390-12 §5.4.1 recommended), `MaxRgb`, or `Yrgb`
+    /// application spaces, use [`Bt2408Tonemapper`](crate::Bt2408Tonemapper).
     Bt2390 {
-        /// Source peak luminance (normalized, in `[0, 1]`).
+        /// Source content peak luminance in cd/m² (nits), e.g. `1000.0`.
         source_peak: f32,
-        /// Target peak luminance (normalized, in `[0, 1]`).
+        /// Target display peak luminance in cd/m² (nits), e.g. `203.0`.
         target_peak: f32,
     },
     /// AgX (Blender) with a named look.
@@ -637,9 +515,8 @@ pub enum ToneMapCurve {
     /// target_peak_nits` (e.g. `1000 / 100 = 10.0`); `knee` is in the
     /// normalized output range (default `0.30` per libplacebo).
     ///
-    /// Operates per-channel; caller composes with
-    /// [`gamut::soft_clip_knee`](crate::gamut::soft_clip_knee) for hue
-    /// preservation at the gamut boundary.
+    /// Operates per-channel; compose with `zenpixels-convert`'s OKLch
+    /// gamut compression for hue preservation at the gamut boundary.
     ///
     /// Default in production HDR playback (mpv, VLC, FFmpeg, Plex via
     /// libplacebo).
@@ -655,68 +532,7 @@ pub enum ToneMapCurve {
 
 impl ToneMap for ToneMapCurve {
     fn map_rgb(&self, rgb: [f32; 3]) -> [f32; 3] {
-        // The Reinhard family is publicly deprecated (see fn docstrings) but
-        // the `ToneMapCurve::Reinhard*` enum variants still dispatch to them
-        // until the next breaking release, so the internal calls are
-        // expected.
-        #[allow(deprecated)]
         match *self {
-            ToneMapCurve::Reinhard => [
-                reinhard_simple(rgb[0]).min(1.0),
-                reinhard_simple(rgb[1]).min(1.0),
-                reinhard_simple(rgb[2]).min(1.0),
-            ],
-            ToneMapCurve::ExtendedReinhard { l_max, luma } => {
-                // Clamp to non-negative linear light first, matching the SIMD row
-                // path (`simd::ext_reinhard_3_tier`, which does `.max(zero)` per
-                // channel). Negative scene-linear input is unphysical; without
-                // this the scalar `map_rgb` and the SIMD `map_row` diverged on
-                // negative channels — and within one SIMD row the main loop
-                // (clamped) and the scalar remainder (unclamped) disagreed.
-                // A large negative channel times the scale also produced -Inf
-                // (fuzz #21). reinhard_extended is now overflow-safe, so with
-                // non-negative inputs the output is finite and in [0, 1].
-                let r = rgb[0].max(0.0);
-                let g = rgb[1].max(0.0);
-                let b = rgb[2].max(0.0);
-                let l = r * luma[0] + g * luma[1] + b * luma[2];
-                if l <= 0.0 {
-                    return [0.0, 0.0, 0.0];
-                }
-                let scale = reinhard_extended(l, l_max) / l;
-                [
-                    (r * scale).min(1.0),
-                    (g * scale).min(1.0),
-                    (b * scale).min(1.0),
-                ]
-            }
-            ToneMapCurve::ReinhardJodie { luma } => reinhard_jodie(rgb, luma),
-            ToneMapCurve::TunedReinhard {
-                content_max_nits,
-                display_max_nits,
-                luma,
-            } => {
-                // Clamp to non-negative linear light first, consistent with the
-                // other Reinhard variants and required for scalar/SIMD parity.
-                // The pre-fix SIMD kernel fed raw channels into the rational
-                // `(1 + w_a·l)/(1 + w_b·l)`; a negative luminance `l` made both
-                // terms negative and the ratio produced garbage (≈ -1.3e36),
-                // while scalar guarded `l <= 0` → black. Clamping per channel
-                // makes `l ≥ 0`, so both paths agree.
-                let r = rgb[0].max(0.0);
-                let g = rgb[1].max(0.0);
-                let b = rgb[2].max(0.0);
-                let l = r * luma[0] + g * luma[1] + b * luma[2];
-                if l <= 0.0 {
-                    return [0.0, 0.0, 0.0];
-                }
-                let scale = tuned_reinhard(l, content_max_nits, display_max_nits);
-                [
-                    (r * scale).min(1.0),
-                    (g * scale).min(1.0),
-                    (b * scale).min(1.0),
-                ]
-            }
             ToneMapCurve::Narkowicz => [
                 filmic_narkowicz(rgb[0]),
                 filmic_narkowicz(rgb[1]),
@@ -732,19 +548,32 @@ impl ToneMap for ToneMapCurve {
                 source_peak,
                 target_peak,
             } => {
-                if source_peak <= target_peak || source_peak <= 0.0 {
-                    return [rgb[0].max(0.0), rgb[1].max(0.0), rgb[2].max(0.0)];
+                if !source_peak.is_finite()
+                    || !target_peak.is_finite()
+                    || source_peak <= 0.0
+                    || target_peak <= 0.0
+                {
+                    return [0.0, 0.0, 0.0];
                 }
-                // `rgb` is in `[0, source_peak]`; normalize by `source_peak`,
-                // apply the Hermite EETF, and map into `[0, target_peak]`.
-                let inv = 1.0 / source_peak;
+                if source_peak <= target_peak {
+                    let norm = source_peak / target_peak;
+                    return [
+                        (rgb[0].max(0.0) * norm).min(1.0),
+                        (rgb[1].max(0.0) * norm).min(1.0),
+                        (rgb[2].max(0.0) * norm).min(1.0),
+                    ];
+                }
+                let inv_target = 1.0 / target_peak;
                 [
-                    bt2390_tonemap((rgb[0] * inv).clamp(0.0, 1.0), source_peak, target_peak)
-                        * source_peak,
-                    bt2390_tonemap((rgb[1] * inv).clamp(0.0, 1.0), source_peak, target_peak)
-                        * source_peak,
-                    bt2390_tonemap((rgb[2] * inv).clamp(0.0, 1.0), source_peak, target_peak)
-                        * source_peak,
+                    (bt2390_tonemap(rgb[0].max(0.0) * source_peak, source_peak, target_peak)
+                        * inv_target)
+                        .clamp(0.0, 1.0),
+                    (bt2390_tonemap(rgb[1].max(0.0) * source_peak, source_peak, target_peak)
+                        * inv_target)
+                        .clamp(0.0, 1.0),
+                    (bt2390_tonemap(rgb[2].max(0.0) * source_peak, source_peak, target_peak)
+                        * inv_target)
+                        .clamp(0.0, 1.0),
                 ]
             }
             ToneMapCurve::Agx(look) => agx_tonemap(rgb, look),
@@ -772,32 +601,6 @@ impl ToneMap for ToneMapCurve {
         let ch = channels as usize;
         match self {
             // SIMD-accelerated per-channel curves
-            ToneMapCurve::Reinhard => {
-                crate::simd::reinhard_simple_row(row, ch);
-                return;
-            }
-            ToneMapCurve::ExtendedReinhard { l_max, luma } => {
-                crate::simd::ext_reinhard_row(row, ch, *l_max, *luma);
-                return;
-            }
-            ToneMapCurve::ReinhardJodie { luma } => {
-                crate::simd::reinhard_jodie_row(row, ch, *luma);
-                return;
-            }
-            ToneMapCurve::TunedReinhard {
-                content_max_nits,
-                display_max_nits,
-                luma,
-            } => {
-                crate::simd::tuned_reinhard_row(
-                    row,
-                    ch,
-                    *content_max_nits,
-                    *display_max_nits,
-                    *luma,
-                );
-                return;
-            }
             ToneMapCurve::Narkowicz => {
                 crate::simd::narkowicz_row(row, ch);
                 return;
@@ -836,61 +639,11 @@ impl ToneMap for ToneMapCurve {
     fn map_strip_simd(&self, strip: &mut [[f32; 3]]) {
         self.map_row(strip.as_flattened_mut(), 3);
     }
-
-    #[inline]
-    fn input_peak_nits(&self) -> Option<f32> {
-        match *self {
-            // `Bt2390 { source_peak, target_peak }` takes input in `[0, source_peak]`
-            // and outputs `[0, target_peak]`. When `source_peak > 1.0` (e.g. 4.0 for
-            // 4× SDR white), `1.0` is HDR Reference White (203 nits); when
-            // `source_peak <= 1.0`, inputs are already normalized to peak (leave PQ
-            // unscaled).
-            ToneMapCurve::Bt2390 { source_peak, .. } => {
-                if source_peak > 1.0 {
-                    Some(203.0)
-                } else {
-                    None
-                }
-            }
-            // All remaining `ToneMapCurve` variants are scene-referred with
-            // `1.0 = SDR diffuse white` (203 nits per ITU-R BT.2408).
-            _ => Some(203.0),
-        }
-    }
-
-    #[inline]
-    fn expects_bt709_primaries(&self) -> bool {
-        match *self {
-            ToneMapCurve::AcesAp1 | ToneMapCurve::Agx(_) => true,
-            ToneMapCurve::ExtendedReinhard { luma, .. }
-            | ToneMapCurve::ReinhardJodie { luma }
-            | ToneMapCurve::TunedReinhard { luma, .. } => luma == crate::LUMA_BT709,
-            _ => false,
-        }
-    }
 }
 
 #[cfg(test)]
-// `reinhard_simple` / `reinhard_extended` / `reinhard_jodie` are publicly
-// deprecated (see fn docstrings — superseded by `Bt2446A` per the 2026-06-22
-// shootout), but the unit tests still exercise them to pin their numeric
-// behavior until the curves are removed in the next breaking release.
-#[allow(deprecated)]
 mod tests {
     use super::*;
-    use crate::LUMA_BT709;
-
-    #[test]
-    fn reinhard_monotonic() {
-        let mut last = 0.0f32;
-        for i in 1..100 {
-            let x = i as f32 / 10.0;
-            let y = reinhard_simple(x);
-            assert!(y >= last, "reinhard not monotonic at x={x}");
-            assert!(y < 1.0, "reinhard exceeds 1 at x={x}: {y}");
-            last = y;
-        }
-    }
 
     #[test]
     fn clamp_fixed_points() {
@@ -1003,28 +756,32 @@ mod tests {
 
     #[test]
     fn bt2390_passthrough_when_source_below_target() {
-        let y = bt2390_tonemap(0.5, 100.0, 1000.0);
-        assert!((y - 0.5).abs() < 1e-6);
+        let y = bt2390_tonemap(50.0, 100.0, 1000.0);
+        assert!((y - 50.0).abs() < 1e-6);
     }
 
     #[test]
     fn bt2390_reduces_peak() {
-        // Input 1.0 (= source peak in normalized domain) → should map
-        // to target_peak / source_peak = 0.1.
-        let y = bt2390_tonemap(1.0, 1000.0, 100.0);
+        // Input = source_peak_nits (1000 nits) → maps to target_peak_nits (100 nits).
+        let y = bt2390_tonemap(1000.0, 1000.0, 100.0);
         assert!(
-            y > 0.09 && y <= 0.11,
-            "BT.2390 should map 1.0 to ~target/source: {y}"
+            (y - 100.0).abs() < 0.5,
+            "BT.2390 should map source_peak to target_peak: {y}"
+        );
+        // Below knee (10 nits << KS), PQ-domain BT.2390 preserves physical luminance 1:1.
+        let low = bt2390_tonemap(10.0, 1000.0, 100.0);
+        assert!(
+            (low - 10.0).abs() < 0.05,
+            "BT.2390 below-knee 10 nits should pass through 1:1: {low}"
         );
     }
 
     #[test]
     fn bt2390_min_lum_lifts_shadows() {
-        // min_lum adds a soft shadow lift: very dark normalized input
-        // should be nudged upward by the min_lum factor.
-        let dark_input = 0.001_f32;
-        let plain = bt2390_tonemap(dark_input, 1000.0, 100.0);
-        let lifted = bt2390_tonemap_ext(dark_input, 1000.0, 100.0, Some(0.05));
+        // display_min_nits lifts dark tones near black.
+        let dark_nits = 0.05_f32;
+        let plain = bt2390_tonemap(dark_nits, 1000.0, 100.0);
+        let lifted = bt2390_tonemap_ext(dark_nits, 1000.0, 100.0, Some(0.5));
 
         assert!(
             lifted > plain,
@@ -1034,12 +791,12 @@ mod tests {
 
     #[test]
     fn bt2390_min_lum_does_not_affect_highlights() {
-        // At the top end (normalized ~1.0), (1 - e2)^4 ≈ 0, so the
-        // min_lum correction should barely move the output.
-        let plain = bt2390_tonemap(0.99, 1000.0, 100.0);
-        let lifted = bt2390_tonemap_ext(0.99, 1000.0, 100.0, Some(0.05));
+        // Near content peak (990 nits), (1 - e2)^4 is small so display_min_nits
+        // barely moves the highlight output.
+        let plain = bt2390_tonemap(990.0, 1000.0, 100.0);
+        let lifted = bt2390_tonemap_ext(990.0, 1000.0, 100.0, Some(0.05));
         assert!(
-            (plain - lifted).abs() < 0.005,
+            (plain - lifted).abs() / plain < 0.02,
             "min_lum should leave highlights ~unchanged: plain={plain}, lifted={lifted}"
         );
     }
@@ -1047,7 +804,7 @@ mod tests {
     #[test]
     fn map_row_rgb_in_place() {
         let mut row = [0.1_f32, 0.5, 2.0, 0.3, 0.8, 4.0];
-        ToneMapCurve::Reinhard.map_row(&mut row, 3);
+        ToneMapCurve::Narkowicz.map_row(&mut row, 3);
         for v in row {
             assert!((0.0..=1.0).contains(&v));
         }
@@ -1056,7 +813,7 @@ mod tests {
     #[test]
     fn map_row_rgba_preserves_alpha() {
         let mut row = [0.5_f32, 0.5, 0.5, 0.42, 1.0, 2.0, 3.0, 0.77];
-        ToneMapCurve::Reinhard.map_row(&mut row, 4);
+        ToneMapCurve::Narkowicz.map_row(&mut row, 4);
         assert!((row[3] - 0.42).abs() < 1e-6);
         assert!((row[7] - 0.77).abs() < 1e-6);
     }
@@ -1065,15 +822,9 @@ mod tests {
     fn map_into_copies_and_preserves_alpha() {
         let src = [0.5_f32, 0.5, 0.5, 0.42];
         let mut dst = [0.0_f32; 4];
-        ToneMapCurve::Reinhard.map_into(&src, &mut dst, 4);
+        ToneMapCurve::Narkowicz.map_into(&src, &mut dst, 4);
         assert!((dst[3] - 0.42).abs() < 1e-6);
         assert!(dst[0] > 0.0 && dst[0] < 1.0);
-    }
-
-    #[test]
-    fn reinhard_jodie_zero_input() {
-        let out = reinhard_jodie([0.0, 0.0, 0.0], LUMA_BT709);
-        assert_eq!(out, [0.0, 0.0, 0.0]);
     }
 
     #[test]
@@ -1082,17 +833,6 @@ mod tests {
         // source_peak, so excluded here and tested separately.
         let rgb = [1.5_f32, 2.5, 0.8];
         let curves = [
-            ToneMapCurve::Reinhard,
-            ToneMapCurve::ExtendedReinhard {
-                l_max: 4.0,
-                luma: LUMA_BT709,
-            },
-            ToneMapCurve::ReinhardJodie { luma: LUMA_BT709 },
-            ToneMapCurve::TunedReinhard {
-                content_max_nits: 1000.0,
-                display_max_nits: 250.0,
-                luma: LUMA_BT709,
-            },
             ToneMapCurve::Narkowicz,
             ToneMapCurve::HableFilmic,
             ToneMapCurve::AcesAp1,
@@ -1273,36 +1013,32 @@ mod tests {
     fn bt2390_dispatch_in_range_input() {
         let rgb = [0.5_f32, 0.7, 0.2];
         let curve = ToneMapCurve::Bt2390 {
-            source_peak: 1.0,
-            target_peak: 0.5,
+            source_peak: 1000.0,
+            target_peak: 203.0,
         };
         let out = curve.map_rgb(rgb);
         for v in out {
             assert!(v.is_finite(), "bt2390 non-finite {v}");
-            assert!((0.0..=0.5).contains(&v), "bt2390 out of [0, target]: {v}");
+            assert!((0.0..=1.0).contains(&v), "bt2390 out of [0, 1]: {v}");
         }
 
-        // Issue #38: Peak maps to target_peak (no double division), and
+        // Peak input (1.0 = source_peak) maps to 1.0 (= target_peak), and
         // source_peak <= target_peak has exact scalar/SIMD parity.
-        let c4 = ToneMapCurve::Bt2390 {
-            source_peak: 4.0,
-            target_peak: 1.0,
-        };
-        let peak = c4.map_rgb([4.0, 4.0, 4.0]);
+        let peak = curve.map_rgb([1.0, 1.0, 1.0]);
         assert!(
-            (peak[0] - 1.0).abs() < 1e-5,
+            (peak[0] - 1.0).abs() < 1e-4,
             "peak should map to 1.0: {peak:?}"
         );
-        assert_eq!(c4.map_rgb([-1.0, 0.0, -0.5]), [0.0, 0.0, 0.0]);
+        assert_eq!(curve.map_rgb([-1.0, 0.0, -0.5]), [0.0, 0.0, 0.0]);
 
         let passthrough = ToneMapCurve::Bt2390 {
             source_peak: 500.0,
             target_peak: 1000.0,
         };
-        let s = passthrough.map_rgb([250.0, -5.0, 100.0]);
-        let mut row = [250.0_f32, -5.0, 100.0];
+        let s = passthrough.map_rgb([0.5, -0.5, 0.2]);
+        let mut row = [0.5_f32, -0.5, 0.2];
         passthrough.map_row(&mut row, 3);
-        assert_eq!(s, [250.0, 0.0, 100.0]);
+        assert_eq!(s, [0.25, 0.0, 0.1]);
         assert_eq!(row, s);
 
         // Issue #39: AgX outputs display-linear light (~0.215 at 0.18 grey)
@@ -1317,8 +1053,8 @@ mod tests {
     }
 
     #[test]
-    fn hable_negative_poles_mobius_and_tuned_reinhard_extreme_inputs_stay_finite() {
-        // Regression test for #39: Hable negative wide-gamut poles, Mobius f32::MAX, TunedReinhard 2e38.
+    fn hable_negative_poles_and_mobius_extreme_inputs_stay_finite() {
+        // Regression test for #39: Hable negative wide-gamut poles and Mobius f32::MAX.
         for v in [-2.0_f32, -1.6043356, -0.062331103, -0.0623, 0.0, 1e20] {
             let y = hable_filmic(v);
             assert!(y.is_finite() && (0.0..=1.0).contains(&y), "hable({v})={y}");
@@ -1337,13 +1073,5 @@ mod tests {
         };
         let mout = mob.map_rgb([10.0, 100.0, 1e20]);
         assert!(mout.iter().all(|v| v.is_finite() && *v >= 0.0));
-
-        let tr = ToneMapCurve::TunedReinhard {
-            content_max_nits: 4000.0,
-            display_max_nits: 100.0,
-            luma: crate::LUMA_BT709,
-        };
-        let trout = tr.map_rgb([2.0e38; 3]);
-        assert!(trout.iter().all(|v| v.is_finite() && *v > 0.0));
     }
 }

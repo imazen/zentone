@@ -8,26 +8,6 @@ use zentone::*;
 
 fn all_tonemappers() -> Vec<(&'static str, Box<dyn ToneMap>)> {
     vec![
-        ("Reinhard", Box::new(ToneMapCurve::Reinhard)),
-        (
-            "ExtReinhard",
-            Box::new(ToneMapCurve::ExtendedReinhard {
-                l_max: 4.0,
-                luma: LUMA_BT709,
-            }),
-        ),
-        (
-            "ReinhardJodie",
-            Box::new(ToneMapCurve::ReinhardJodie { luma: LUMA_BT709 }),
-        ),
-        (
-            "TunedReinhard",
-            Box::new(ToneMapCurve::TunedReinhard {
-                content_max_nits: 4000.0,
-                display_max_nits: 250.0,
-                luma: LUMA_BT709,
-            }),
-        ),
         ("Narkowicz", Box::new(ToneMapCurve::Narkowicz)),
         ("HableFilmic", Box::new(ToneMapCurve::HableFilmic)),
         ("AcesAp1", Box::new(ToneMapCurve::AcesAp1)),
@@ -41,11 +21,22 @@ fn all_tonemappers() -> Vec<(&'static str, Box<dyn ToneMap>)> {
         ("AgxDefault", Box::new(ToneMapCurve::Agx(AgxLook::Default))),
         ("AgxPunchy", Box::new(ToneMapCurve::Agx(AgxLook::Punchy))),
         ("AgxGolden", Box::new(ToneMapCurve::Agx(AgxLook::Golden))),
+        (
+            "Mobius",
+            Box::new(ToneMapCurve::Mobius {
+                source_peak: 4.0,
+                knee: 0.30,
+            }),
+        ),
         ("Clamp", Box::new(ToneMapCurve::Clamp)),
         ("Bt2408", Box::new(Bt2408Tonemapper::new(4000.0, 1000.0))),
         (
             "Bt2408_MaxRgb",
             Box::new(Bt2408Tonemapper::max_rgb(4000.0, 1000.0)),
+        ),
+        (
+            "Bt2408_Ictcp",
+            Box::new(Bt2408Tonemapper::ictcp(4000.0, 1000.0)),
         ),
         ("Bt2446B", Box::new(Bt2446B::new(4000.0, 100.0))),
         ("Bt2446C", Box::new(Bt2446C::new(4000.0, 100.0))),
@@ -217,7 +208,6 @@ fn bit_sweep_no_nan_or_inf() {
     // Only test per-channel curves for the bit sweep (cross-channel
     // curves are tested with the edge-value grid above).
     let per_channel: &[(&str, Box<dyn ToneMap>)] = &[
-        ("Reinhard", Box::new(ToneMapCurve::Reinhard)),
         ("Narkowicz", Box::new(ToneMapCurve::Narkowicz)),
         ("HableFilmic", Box::new(ToneMapCurve::HableFilmic)),
         ("Clamp", Box::new(ToneMapCurve::Clamp)),
@@ -258,43 +248,6 @@ fn bit_sweep_no_nan_or_inf() {
         failures.is_empty(),
         "NaN/Inf in bit sweep ({} total):\n{}",
         failures.len(),
-        failures.join("\n")
-    );
-}
-
-// ============================================================================
-// Pipeline: PQ edge cases → no NaN/Inf/negative in output
-// ============================================================================
-
-#[test]
-fn pipeline_pq_edge_cases_no_nan() {
-    use zentone::TonemapScratch;
-    use zentone::pipeline::tonemap_pq_row_simd;
-
-    let tm = Bt2408Tonemapper::new(4000.0, 1000.0);
-    let mut scratch = TonemapScratch::new();
-
-    // PQ values outside [0,1], negative, zero, near-1
-    let edge_pq: [f32; 15] = [
-        0.0, -0.0, 1e-10, 0.001, 0.1, 0.5, 0.58, 0.75, 0.9, 0.99, 1.0, 1.001, 1.5, -0.1, -1.0,
-    ];
-
-    let src: Vec<[f32; 3]> = edge_pq.iter().map(|&v| [v, v, v]).collect();
-    let mut out = vec![[0.0_f32; 3]; src.len()];
-    tonemap_pq_row_simd(&mut scratch, &src, &mut out, &tm);
-
-    let mut failures = Vec::new();
-    for (i, px) in out.iter().enumerate() {
-        for (ch, &v) in px.iter().enumerate() {
-            if v.is_nan() || v.is_infinite() {
-                failures.push(format!("PQ pipeline: input={} → ch {ch} = {v}", edge_pq[i]));
-            }
-        }
-    }
-
-    assert!(
-        failures.is_empty(),
-        "NaN/Inf in PQ pipeline:\n{}",
         failures.join("\n")
     );
 }
