@@ -1153,7 +1153,9 @@ fn evaluate_gamma_fit(
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Aces2Config {
     /// Peak luminance of the target display in cd/m² (e.g. `100.0` for SDR,
-    /// `1000.0` for a 1000-nit HDR preset). Must be finite and ≥ 1.
+    /// `1000.0` for a 1000-nit HDR preset). Must be finite and in `47.0..=100_000.0`
+    /// (ACES 2.0 cinema presets start at 48 cd/m²; `r_hit` becomes non-positive
+    /// at ~46.42 cd/m²).
     pub peak_luminance: f32,
     /// Primaries and white of the target display — the *limiting* gamut the
     /// rendering is compressed into and the space the output is encoded in.
@@ -1221,13 +1223,14 @@ impl Aces2OutputTransform {
     ///
     /// # Errors
     ///
-    /// `Error::InvalidConfig` if `peak_luminance` is not finite or below 1,
-    /// or if the limiting primaries are degenerate (non-invertible).
+    /// `Error::InvalidConfig` if `peak_luminance` is not finite or outside
+    /// `47.0..=100_000.0` cd/m², or if the limiting primaries are degenerate
+    /// (non-invertible).
     pub fn new(config: Aces2Config) -> Result<Self> {
         let peak = config.peak_luminance;
-        if !peak.is_finite() || peak < 1.0 {
+        if !peak.is_finite() || !(47.0..=100_000.0).contains(&peak) {
             return Err(Error::InvalidConfig(
-                "ACES 2.0: peak_luminance must be finite and >= 1 cd/m^2",
+                "ACES 2.0: peak_luminance must be finite and in 47..=100000 cd/m^2",
             ));
         }
         let bad_prims = || Error::InvalidConfig("ACES 2.0: limiting primaries are degenerate");
@@ -1285,7 +1288,7 @@ impl Aces2OutputTransform {
         cusps[BASE_INDEX + TABLE_SIZE] = cusps[BASE_INDEX];
 
         // Narrow the per-pixel hue search to the table's deviation from uniform.
-        let mut hue_linearity_search_range = [0i32, 1];
+        let mut hue_linearity_search_range = [-1i32, 1];
         for (i, &h) in hues
             .iter()
             .enumerate()
@@ -1294,7 +1297,7 @@ impl Aces2OutputTransform {
         {
             let pos = BASE_INDEX + (h.max(0.0) as usize).min(TABLE_SIZE - 1);
             let delta = i as i32 - pos as i32;
-            hue_linearity_search_range[0] = hue_linearity_search_range[0].min(delta);
+            hue_linearity_search_range[0] = hue_linearity_search_range[0].min(delta - 1);
             hue_linearity_search_range[1] = hue_linearity_search_range[1].max(delta + 1);
         }
 
@@ -1400,7 +1403,27 @@ impl Aces2OutputTransform {
     /// approximated exactly as in the CTL `outputTransform_inv`.
     #[must_use]
     pub fn inverse(&self, display_rgb: [f32; 3]) -> [f32; 3] {
-        let compressed = self.limit_params.rgb_to_jmh(display_rgb);
+        // Sanitize non-finite / extreme inputs so `rgb_to_cam16_c` cannot
+        // overflow to +/-Inf and poison the Hellwig CAM with NaNs.
+        let lim = (self.peak_luminance / REF_LUMINANCE) * 16.0;
+        let clean = [
+            if display_rgb[0].is_nan() {
+                0.0
+            } else {
+                display_rgb[0].clamp(-lim, lim)
+            },
+            if display_rgb[1].is_nan() {
+                0.0
+            } else {
+                display_rgb[1].clamp(-lim, lim)
+            },
+            if display_rgb[2].is_nan() {
+                0.0
+            } else {
+                display_rgb[2].clamp(-lim, lim)
+            },
+        ];
+        let compressed = self.limit_params.rgb_to_jmh(clean);
         let tonemapped = self.gamut_compress_inv(compressed);
         let jmh = self.tonemap_and_compress_inv(tonemapped);
         self.input_params.jmh_to_rgb(jmh)
@@ -1612,7 +1635,7 @@ impl Aces2OutputTransform {
         if j <= 0.0 {
             return [0.0, 0.0, h];
         }
-        if m <= 0.0 || j > self.limit_j_max {
+        if m <= 0.0 || j >= self.limit_j_max {
             return [j, 0.0, h];
         }
         let hdp = self.hue_dependent_gamut_params(h);
@@ -1625,7 +1648,7 @@ impl Aces2OutputTransform {
         if j <= 0.0 {
             return [0.0, 0.0, h];
         }
-        if m <= 0.0 || j > self.limit_j_max {
+        if m <= 0.0 || j >= self.limit_j_max {
             return [j, 0.0, h];
         }
         let hdp = self.hue_dependent_gamut_params(h);
@@ -2024,7 +2047,7 @@ mod tests {
 
     #[test]
     fn rejects_bad_config() {
-        for peak in [0.0, 0.5, -100.0, f32::NAN, f32::INFINITY] {
+        for peak in [0.0, 0.5, 30.0, 46.4, -100.0, 1e11, f32::NAN, f32::INFINITY] {
             let cfg = Aces2Config {
                 peak_luminance: peak,
                 limiting_primaries: Chromaticities::REC709,
@@ -2042,5 +2065,48 @@ mod tests {
             limiting_primaries: degenerate,
         };
         assert!(Aces2OutputTransform::new(cfg).is_err());
+    }
+
+    #[test]
+    fn issue41_apex_hue_search_and_inverse_hostile() {
+        let ot = Aces2OutputTransform::new(Aces2Config::default()).unwrap();
+        // White apex: j == limit_j_max must return m == 0 and finite output.
+        let apex = ot.gamut_compress_fwd([ot.limit_j_max, 5.0, 75.95]);
+        assert!(apex.iter().all(|v| v.is_finite()) && apex[1] == 0.0);
+
+        // Hostile inverse inputs must remain finite.
+        for rgb in [
+            [f32::MAX; 3],
+            [f32::INFINITY, 0.0, f32::NEG_INFINITY],
+            [f32::NAN; 3],
+        ] {
+            let out = ot.inverse(rgb);
+            assert!(
+                out.iter().all(|v| v.is_finite()),
+                "inverse({rgb:?}) -> {out:?}"
+            );
+        }
+
+        // Hue interval lookup must bracket h (h_lo <= h <= h_hi) for all integer degrees.
+        for (peak, prims) in [
+            (1000.0, Chromaticities::REC2020),
+            (4000.0, Chromaticities::REC709),
+        ] {
+            let t = Aces2OutputTransform::new(Aces2Config {
+                peak_luminance: peak,
+                limiting_primaries: prims,
+            })
+            .unwrap();
+            for deg in 0..360 {
+                let h = deg as f32;
+                let i_hi = t.lookup_hue_interval(h);
+                let h_lo = t.tables.hues[i_hi - 1];
+                let h_hi = t.tables.hues[i_hi];
+                assert!(
+                    h >= h_lo - 1e-4 && h <= h_hi + 1e-4,
+                    "peak {peak} deg {deg}: {h} outside [{h_lo}, {h_hi}]"
+                );
+            }
+        }
     }
 }

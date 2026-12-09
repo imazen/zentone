@@ -432,9 +432,14 @@ impl<T: LumaToneMap> LumaGainMapSplitter<T> {
             let y_hdr = wr * cr + wg * cg + wb * cb;
             let y_sdr = self.curve.map_luma(y_hdr).clamp(0.0, 1.0);
 
-            // Choose gain from the luma ratio. Both offsets prevent 0/0
-            // at black and align with ultrahdr `compute_luminance_gainmap`.
-            let raw_log2 = log2f((y_hdr + a) / (y_sdr + b));
+            // Choose gain from the luma ratio. Guard 0/0 when both offsets are 0.
+            let num = y_hdr + a;
+            let den = y_sdr + b;
+            let raw_log2 = if num <= 0.0 && den <= 0.0 {
+                0.0
+            } else {
+                log2f(num.max(f32::MIN_POSITIVE) / den.max(f32::MIN_POSITIVE))
+            };
             if raw_log2 < st.observed_min_log2 {
                 st.observed_min_log2 = raw_log2;
             }
@@ -450,8 +455,8 @@ impl<T: LumaToneMap> LumaGainMapSplitter<T> {
             let d1 = (cg + a) / m - b;
             let d2 = (cb + a) / m - b;
 
-            // Inverse crosstalk to recover original chromaticity.
-            let (s0, s1, s2) = if has_ct {
+            // Inverse crosstalk to recover original chromaticity (guard α = 1/3 pole).
+            let (s0, s1, s2) = if has_ct && (1.0 - 3.0 * alpha).abs() >= 1e-6 {
                 let inv_a = -alpha / (1.0 - 3.0 * alpha);
                 let id = 1.0 - 2.0 * inv_a;
                 (
@@ -762,49 +767,54 @@ pub fn normalized_linear_to_hlg_row_with_mode(
     }
 }
 
-/// Encode a display-linear HDR [`PixelSlice`](zenpixels::PixelSlice)
-/// (`RgbF32`/`RgbaF32`, `1.0 = content_peak_nits`) to an HLG `RGB16`
-/// [`PixelBuffer`](zenpixels::PixelBuffer) in one call — the PixelBuffer-level
+/// Encode a display-linear HDR [`PixelView`](zenpixels::PixelView)
+/// (`RGBF32`/`RGBAF32`, `1.0 = content_peak_nits`) to an HLG `RGB16`
+/// [`PixelBuf`](zenpixels::PixelBuf) in one call — the `PixelBuf`-level
 /// companion to [`normalized_linear_to_hlg_row`]. Applies the BT.2100 inverse
-/// OOTF + HLG OETF (the same `Exact` kernel), quantizes to native-endian
-/// `u16` (round-to-nearest, clamped), and drops alpha. Returns `None` for
-/// non-`{Rgb,Rgba}F32`-Linear input.
+/// OOTF + HLG OETF (the same `Exact` kernel) row-by-row, quantizes to
+/// native-endian `u16` (round-to-nearest, clamped), and drops alpha. Returns
+/// `None` for non-`{RGB,RGBA}F32`-Linear input.
 ///
-/// The output descriptor is `RGB16_SRGB` (a plain 16-bit RGB container — the
-/// HLG transfer is a *signalling* concern the encoder carries via cICP, not a
-/// property of the sample buffer). Gated on the `zenpixels` feature so the
-/// core stays container-agnostic.
+/// The output format is [`PixelFormat::RGB16_BT2100_HLG_SCENE`](zenpixels::PixelFormat::RGB16_BT2100_HLG_SCENE)
+/// (BT.2020 primaries, HLG transfer, full-range CICP 9/18/0). Gated on the
+/// `zenpixels` feature so the core stays container-agnostic.
 #[cfg(feature = "zenpixels")]
 pub fn normalized_linear_to_hlg_buffer(
-    src: zenpixels::PixelSlice<'_>,
+    src: zenpixels::PixelView<'_>,
     display_peak_nits: f32,
     content_peak_nits: f32,
-) -> Option<zenpixels::PixelBuffer> {
-    use zenpixels::{PixelDescriptor, PixelFormat, TransferFunction};
-    let desc = src.descriptor();
-    let channels: u8 = match desc.pixel_format() {
-        PixelFormat::RgbF32 => 3,
-        PixelFormat::RgbaF32 => 4,
-        _ => return None,
+) -> Option<zenpixels::PixelBuf> {
+    use zenpixels::{PixelFormat, SampleLayout, Transfer};
+    let fmt = src.format();
+    let channels: u8 = if fmt.layout() == SampleLayout::RGBF32 {
+        3
+    } else if fmt.layout() == SampleLayout::RGBAF32 {
+        4
+    } else {
+        return None;
     };
-    if desc.transfer != TransferFunction::Linear {
+    if fmt.transfer() != Some(Transfer::Linear) {
         return None;
     }
-    let (w, h) = (src.width(), src.rows());
-    let mut buf: alloc::vec::Vec<f32> = src
-        .contiguous_bytes()
-        .chunks_exact(4)
-        .map(|c| f32::from_ne_bytes([c[0], c[1], c[2], c[3]]))
-        .collect();
-    normalized_linear_to_hlg_row(&mut buf, channels, display_peak_nits, content_peak_nits);
-    let mut bytes = alloc::vec::Vec::with_capacity(w as usize * h as usize * 6);
-    for px in buf.chunks_exact(channels as usize) {
-        for &c in &px[..3] {
-            let q = (c.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16;
-            bytes.extend_from_slice(&q.to_ne_bytes());
+    let (w, h) = (src.width(), src.height());
+    let row_floats = w as usize * channels as usize;
+    let mut row_buf = alloc::vec::Vec::with_capacity(row_floats);
+    let mut samples = alloc::vec::Vec::with_capacity(w as usize * h as usize * 3);
+    for row_bytes in src.rows() {
+        row_buf.clear();
+        row_buf.extend(
+            row_bytes
+                .chunks_exact(4)
+                .map(|c| f32::from_ne_bytes([c[0], c[1], c[2], c[3]])),
+        );
+        normalized_linear_to_hlg_row(&mut row_buf, channels, display_peak_nits, content_peak_nits);
+        for px in row_buf.chunks_exact(channels as usize) {
+            for &c in &px[..3] {
+                samples.push((c.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16);
+            }
         }
     }
-    zenpixels::PixelBuffer::from_vec(bytes, w, h, PixelDescriptor::RGB16_SRGB).ok()
+    zenpixels::PixelBuf::from_samples(samples, w, h, PixelFormat::RGB16_BT2100_HLG_SCENE).ok()
 }
 
 #[cfg(test)]
@@ -1282,20 +1292,20 @@ mod hlg_buffer_tests {
     use super::normalized_linear_to_hlg_buffer;
     use super::normalized_linear_to_hlg_row;
     use alloc::vec::Vec;
-    use zenpixels::{PixelBuffer, PixelDescriptor, PixelFormat};
+    use zenpixels::{PixelBuf, PixelFormat, SampleLayout};
 
-    /// The PixelBuffer encoder is byte-identical to the row kernel + the
+    /// The `PixelBuf` encoder is byte-identical to the row kernel + the
     /// documented quantize (clamp, round-to-nearest, drop alpha → RGB16).
     #[test]
     fn buffer_encoder_matches_row_kernel() {
         let (w, h) = (2u32, 1u32);
         let px = [0.25f32, 0.25, 0.25, 1.0, 4.0, 4.0, 4.0, 1.0];
-        let bytes: Vec<u8> = px.iter().flat_map(|f| f.to_ne_bytes()).collect();
-        let src = PixelBuffer::from_vec(bytes, w, h, PixelDescriptor::RGBAF32_LINEAR).unwrap();
+        let src = PixelBuf::from_samples(px.to_vec(), w, h, PixelFormat::RGBAF32_LINEAR).unwrap();
 
-        let out = normalized_linear_to_hlg_buffer(src.as_slice(), 1000.0, 203.0).unwrap();
-        assert_eq!(out.descriptor().pixel_format(), PixelFormat::Rgb16);
-        assert_eq!((out.as_slice().width(), out.as_slice().rows()), (w, h));
+        let out = normalized_linear_to_hlg_buffer(src.as_view(), 1000.0, 203.0).unwrap();
+        assert_eq!(out.format().layout(), SampleLayout::RGB16);
+        assert_eq!(out.format(), &PixelFormat::RGB16_BT2100_HLG_SCENE);
+        assert_eq!((out.width(), out.height()), (w, h));
 
         let mut f = px.to_vec();
         normalized_linear_to_hlg_row(&mut f, 4, 1000.0, 203.0);
@@ -1305,14 +1315,14 @@ mod hlg_buffer_tests {
                 want.extend_from_slice(&((c.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16).to_ne_bytes());
             }
         }
-        assert_eq!(out.as_slice().contiguous_bytes().as_ref(), want.as_slice());
+        let got: Vec<u8> = out.rows().flat_map(|r| r.iter().copied()).collect();
+        assert_eq!(got.as_slice(), want.as_slice());
     }
 
-    /// Non-`{Rgb,Rgba}F32`-Linear input is rejected.
+    /// Non-`{RGB,RGBA}F32`-Linear input is rejected.
     #[test]
     fn buffer_encoder_rejects_non_linear_f32() {
-        let buf =
-            PixelBuffer::from_vec(alloc::vec![0u8; 12], 2, 2, PixelDescriptor::GRAY8_SRGB).unwrap();
-        assert!(normalized_linear_to_hlg_buffer(buf.as_slice(), 1000.0, 203.0).is_none());
+        let buf = PixelBuf::from_bytes(alloc::vec![0u8; 4], 2, 2, PixelFormat::GRAY8_SRGB).unwrap();
+        assert!(normalized_linear_to_hlg_buffer(buf.as_view(), 1000.0, 203.0).is_none());
     }
 }

@@ -136,7 +136,7 @@ impl AdaptiveTonemapper {
             let sdr_rgb = [sdr[off], sdr[off + 1], sdr[off + 2]];
             let l_hdr = dot3(hdr_rgb, luma);
             let l_sdr = dot3(sdr_rgb, luma);
-            if l_hdr > 0.001 && l_sdr > 0.001 {
+            if l_hdr.is_finite() && l_sdr.is_finite() && l_hdr > 0.001 && l_sdr > 0.001 {
                 sample_count += 1;
                 if l_hdr > max_hdr {
                     max_hdr = l_hdr;
@@ -165,7 +165,7 @@ impl AdaptiveTonemapper {
             let off = i * ch;
             let l_hdr = dot3([hdr[off], hdr[off + 1], hdr[off + 2]], luma);
             let l_sdr = dot3([sdr[off], sdr[off + 1], sdr[off + 2]], luma);
-            if l_hdr > 0.001 && l_sdr > 0.001 {
+            if l_hdr.is_finite() && l_sdr.is_finite() && l_hdr > 0.001 && l_sdr > 0.001 {
                 let idx = roundf((l_hdr / max_hdr) * max_idx).clamp(0.0, max_idx) as usize;
                 lut[idx] += l_sdr;
                 counts[idx] += 1;
@@ -187,7 +187,7 @@ impl AdaptiveTonemapper {
                 let off = i * ch;
                 let l_hdr = dot3([hdr[off], hdr[off + 1], hdr[off + 2]], luma);
                 let l_sdr = dot3([sdr[off], sdr[off + 1], sdr[off + 2]], luma);
-                if l_hdr > 0.001 && l_sdr > 0.001 {
+                if l_hdr.is_finite() && l_sdr.is_finite() && l_hdr > 0.001 && l_sdr > 0.001 {
                     let idx = roundf((l_hdr / max_hdr) * max_idx).clamp(0.0, max_idx) as usize;
                     mae_sum += (lut[idx] - l_sdr).abs();
                     mae_count += 1;
@@ -247,23 +247,26 @@ impl AdaptiveTonemapper {
             let hr = hdr[off];
             let hg = hdr[off + 1];
             let hb = hdr[off + 2];
-            if hr > 0.001 {
+            let sr = sdr[off];
+            let sg = sdr[off + 1];
+            let sb = sdr[off + 2];
+            if hr.is_finite() && sr.is_finite() && hr > 0.001 {
                 n_r += 1;
+                if hr > max_hdr {
+                    max_hdr = hr;
+                }
             }
-            if hg > 0.001 {
+            if hg.is_finite() && sg.is_finite() && hg > 0.001 {
                 n_g += 1;
+                if hg > max_hdr {
+                    max_hdr = hg;
+                }
             }
-            if hb > 0.001 {
+            if hb.is_finite() && sb.is_finite() && hb > 0.001 {
                 n_b += 1;
-            }
-            if hr > max_hdr {
-                max_hdr = hr;
-            }
-            if hg > max_hdr {
-                max_hdr = hg;
-            }
-            if hb > max_hdr {
-                max_hdr = hb;
+                if hb > max_hdr {
+                    max_hdr = hb;
+                }
             }
         }
         if max_hdr <= 0.0 {
@@ -295,17 +298,17 @@ impl AdaptiveTonemapper {
             let sr = sdr[off];
             let sg = sdr[off + 1];
             let sb = sdr[off + 2];
-            if hr > 0.001 {
+            if hr.is_finite() && sr.is_finite() && hr > 0.001 {
                 let idx = roundf((hr / max_hdr) * max_idx).clamp(0.0, max_idx) as usize;
                 lut_r[idx] += sr;
                 cnt_r[idx] += 1;
             }
-            if hg > 0.001 {
+            if hg.is_finite() && sg.is_finite() && hg > 0.001 {
                 let idx = roundf((hg / max_hdr) * max_idx).clamp(0.0, max_idx) as usize;
                 lut_g[idx] += sg;
                 cnt_g[idx] += 1;
             }
-            if hb > 0.001 {
+            if hb.is_finite() && sb.is_finite() && hb > 0.001 {
                 let idx = roundf((hb / max_hdr) * max_idx).clamp(0.0, max_idx) as usize;
                 lut_b[idx] += sb;
                 cnt_b[idx] += 1;
@@ -347,6 +350,15 @@ impl AdaptiveTonemapper {
     pub fn is_per_channel(&self) -> bool {
         matches!(self.mode, TonemapMode::PerChannel(_))
     }
+
+    /// Borrow the fitted luminance LUT and its `max_hdr` domain, for passing
+    /// to [`super::detect::detect_standard`]. Returns `None` in per-channel mode.
+    pub fn luminance_lut(&self) -> Option<(&[f32], f32)> {
+        match &self.mode {
+            TonemapMode::Luminance(curve) => Some((&curve.lut[..], curve.max_hdr)),
+            TonemapMode::PerChannel(_) => None,
+        }
+    }
 }
 
 impl ToneMap for AdaptiveTonemapper {
@@ -361,14 +373,27 @@ impl ToneMap for AdaptiveTonemapper {
 impl LuminanceCurve {
     fn apply(&self, hdr: [f32; 3]) -> [f32; 3] {
         let l_hdr = dot3(hdr, self.luma);
-        if l_hdr <= 0.0 {
+        if l_hdr.is_nan() || l_hdr <= 0.0 {
             return [0.0, 0.0, 0.0];
         }
+        if !l_hdr.is_finite() {
+            let cap = self.lut[LUT_SIZE - 1].clamp(0.0, 1.0);
+            return [
+                if hdr[0] > 0.0 { cap } else { 0.0 },
+                if hdr[1] > 0.0 { cap } else { 0.0 },
+                if hdr[2] > 0.0 { cap } else { 0.0 },
+            ];
+        }
 
-        let idx_f = (l_hdr / self.max_hdr) * (LUT_SIZE - 1) as f32;
-        let l_sdr = if idx_f >= (LUT_SIZE - 1) as f32 {
+        let max_idx = (LUT_SIZE - 1) as f32;
+        let idx_f = (l_hdr / self.max_hdr) * max_idx;
+        let l_sdr = if !idx_f.is_finite() || idx_f >= max_idx {
             let slope = self.lut[LUT_SIZE - 1] - self.lut[LUT_SIZE - 2];
-            self.lut[LUT_SIZE - 1] + slope * (idx_f - (LUT_SIZE - 1) as f32)
+            if slope <= 0.0 || !idx_f.is_finite() {
+                self.lut[LUT_SIZE - 1]
+            } else {
+                self.lut[LUT_SIZE - 1] + slope * (idx_f - max_idx)
+            }
         } else if idx_f <= 0.0 {
             self.lut[0]
         } else {
@@ -753,5 +778,42 @@ mod tests {
                 out[0]
             );
         }
+        // Exposes luminance_lut() for detect_standard.
+        let (lut, max_hdr) = tm.luminance_lut().expect("luminance mode exposes LUT");
+        assert_eq!(lut.len(), LUT_SIZE);
+        assert!(max_hdr > 3.5);
+    }
+
+    #[test]
+    fn issue42_extreme_inputs_and_nonfinite_training_stay_finite() {
+        let mut hdr = Vec::new();
+        let mut sdr = Vec::new();
+        for i in 1..=64 {
+            let v = (i as f32 / 64.0) * 4.0;
+            hdr.extend_from_slice(&[v, v, v]);
+            let s = (v / (1.0 + v)).min(0.8);
+            sdr.extend_from_slice(&[s, s, s]);
+        }
+        // Inject non-finite training samples; fit must ignore them.
+        hdr.extend_from_slice(&[f32::INFINITY, f32::INFINITY, f32::INFINITY]);
+        sdr.extend_from_slice(&[1.0, 1.0, 1.0]);
+        hdr.extend_from_slice(&[1.0, 1.0, 1.0]);
+        sdr.extend_from_slice(&[f32::NAN, f32::NAN, f32::NAN]);
+
+        let tm = AdaptiveTonemapper::fit_luminance(&hdr, &sdr, 3, &FitConfig::default()).unwrap();
+        assert!(tm.max_hdr_observed().is_finite());
+        for extreme in [[4.0e35; 3], [2.0e38; 3], [f32::INFINITY; 3], [f32::NAN; 3]] {
+            let out = tm.map_rgb(extreme);
+            assert!(
+                out.iter().all(|v| v.is_finite()),
+                "adaptive({extreme:?}) -> {out:?}"
+            );
+        }
+
+        let pc = AdaptiveTonemapper::fit_per_channel(&hdr, &sdr, 3, &FitConfig::default()).unwrap();
+        assert!(pc.luminance_lut().is_none());
+        assert!(pc.max_hdr_observed().is_finite());
+        let out = pc.map_rgb([1.0, 1.0, 1.0]);
+        assert!(out.iter().all(|v| v.is_finite()));
     }
 }

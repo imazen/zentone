@@ -21,14 +21,14 @@ use crate::math::{log2f, powf};
 /// no peak-luminance awareness, and no chroma correction. The 2026-06-22
 /// audited HDR→SDR shootout (76 imazen-26 gain-mapped samples × 20 curves
 /// × 4 peak methods, scored with ΔE2000 + OKLab Euclidean ΔE against the
-/// producer SDR base) crowned [`Bt2446A`](crate::Bt2446A) as the
+/// producer SDR base) crowned `Bt2446A` as the
 /// production-best HDR→SDR curve, winning mean ΔE2000 by 2-5× over every
 /// other curve tested. The Reinhard family was not tested directly but is
 /// curve-class-equivalent — channel-independent global Reinhard variants
 /// are uniformly worse than the YCbCr-saturation-corrected Bt2446A on
 /// saturated content. Findings:
 /// `benchmarks/shootout_2026-06-22_findings_v2.md`. Use
-/// [`zenpixels_convert::hdr::Bt2446A`] for production HDR→SDR mapping.
+/// `zenpixels_convert::hdr::Bt2446A` for production HDR→SDR mapping.
 /// Removal queued for the next zentone breaking release.
 #[deprecated(
     since = "0.1.0",
@@ -57,14 +57,14 @@ pub(crate) fn clamp_tonemap(x: f32) -> f32 {
 ///
 /// Channel-independent extended Reinhard. Carries a `L_max` knob but still
 /// lacks chroma correction and display-aware peak handling. The 2026-06-22
-/// audited HDR→SDR shootout crowned [`Bt2446A`](crate::Bt2446A) as the
+/// audited HDR→SDR shootout crowned `Bt2446A` as the
 /// production-best HDR→SDR curve, winning mean ΔE2000 by 2-5× over every
 /// other curve tested. The Reinhard family was not tested directly but is
 /// curve-class-equivalent — channel-independent global Reinhard variants
 /// are uniformly worse than the YCbCr-saturation-corrected Bt2446A on
 /// saturated content. Findings:
 /// `benchmarks/shootout_2026-06-22_findings_v2.md`. Use
-/// [`zenpixels_convert::hdr::Bt2446A`] for production HDR→SDR mapping.
+/// `zenpixels_convert::hdr::Bt2446A` for production HDR→SDR mapping.
 /// Removal queued for the next zentone breaking release.
 #[deprecated(
     since = "0.1.0",
@@ -96,14 +96,14 @@ pub fn reinhard_extended(l_in: f32, l_max: f32) -> f32 {
 /// Reinhard; it improves hue stability over plain per-channel Reinhard
 /// but still has no display adaptation, no peak-luminance awareness, and
 /// no YCbCr-domain chroma correction. The 2026-06-22 audited HDR→SDR
-/// shootout crowned [`Bt2446A`](crate::Bt2446A) as the production-best
+/// shootout crowned `Bt2446A` as the production-best
 /// HDR→SDR curve, winning mean ΔE2000 by 2-5× over every other curve
 /// tested. The Reinhard family was not tested directly but is
 /// curve-class-equivalent — channel-independent global Reinhard variants
 /// are uniformly worse than the YCbCr-saturation-corrected Bt2446A on
 /// saturated content. Findings:
 /// `benchmarks/shootout_2026-06-22_findings_v2.md`. Use
-/// [`zenpixels_convert::hdr::Bt2446A`] for production HDR→SDR mapping.
+/// `zenpixels_convert::hdr::Bt2446A` for production HDR→SDR mapping.
 /// Removal queued for the next zentone breaking release.
 #[deprecated(
     since = "0.1.0",
@@ -141,7 +141,13 @@ pub(crate) fn tuned_reinhard(luma: f32, content_max: f32, display_max: f32) -> f
     let ld = content_max / white_point;
     let w_a = (display_max / white_point) / (ld * ld);
     let w_b = 1.0 / (display_max / white_point);
-    (1.0 + w_a * luma) / (1.0 + w_b * luma)
+    // Avoid `w_b * luma` overflowing to +Inf before `w_a * luma` on extreme finite inputs
+    // (`[2e38; 3]` would otherwise collapse to 0.0 instead of asymptoting to `w_a / w_b`).
+    let l = luma.max(0.0);
+    if l > 1.0e15 {
+        return w_a / w_b;
+    }
+    (1.0 + w_a * l) / (1.0 + w_b * l)
 }
 
 // ============================================================================
@@ -227,6 +233,10 @@ pub fn filmic_narkowicz(x: f32) -> f32 {
 }
 
 /// Hable filmic tone mapping (John Hable, GDC 2010).
+///
+/// Clamps negative wide-gamut inputs to `0.0` (avoiding the rational
+/// denominator poles at `v ≈ -0.0623` and `-1.604`) and caps extreme inputs
+/// so `x²` cannot overflow to `NaN`.
 pub fn hable_filmic(v: f32) -> f32 {
     #[inline(always)]
     const fn partial(x: f32) -> f32 {
@@ -241,7 +251,12 @@ pub fn hable_filmic(v: f32) -> f32 {
     const EXPOSURE_BIAS: f32 = 2.0;
     const W: f32 = 11.2;
     const W_SCALE: f32 = 1.0 / partial(W);
-    (partial(v * EXPOSURE_BIAS) * W_SCALE).min(1.0)
+    const HABLE_X_MAX: f32 = 65536.0;
+    if v.is_nan() || v <= 0.0 {
+        return 0.0;
+    }
+    let vc = v.min(HABLE_X_MAX);
+    (partial(vc * EXPOSURE_BIAS) * W_SCALE).min(1.0)
 }
 
 /// Magnitude cap on the ACES AP1 intermediates inside [`aces_ap1`] (2⁶⁰).
@@ -509,18 +524,18 @@ pub(crate) fn mobius_coefficients(source_peak: f32, knee: f32) -> MobiusCoeffs {
             identity: true,
         };
     }
-    let j = knee.clamp(EPS, 1.0 - EPS);
-    let p = source_peak;
+    let j = knee.clamp(EPS, 1.0 - EPS) as f64;
+    let p = (source_peak as f64).min(1.0e38);
     let j2 = j * j;
     let denom_a = j2 - 2.0 * j + p;
     let a = -j2 * (p - 1.0) / denom_a;
-    let b = (j2 - 2.0 * j * p + p) / (p - 1.0).max(EPS);
+    let b = (j2 - 2.0 * j * p + p) / (p - 1.0).max(EPS as f64);
     let scale = (b * b + 2.0 * b * j + j2) / (b - a);
     MobiusCoeffs {
-        j,
-        a,
-        b,
-        scale,
+        j: j as f32,
+        a: a as f32,
+        b: b as f32,
+        scale: scale as f32,
         identity: false,
     }
 }
@@ -815,6 +830,11 @@ impl ToneMap for ToneMapCurve {
             4 => crate::tone_map::map_row_cn::<4, Self>(self, row),
             _ => panic!("channels must be 3 or 4, got {channels}"),
         }
+    }
+
+    #[inline]
+    fn map_strip_simd(&self, strip: &mut [[f32; 3]]) {
+        self.map_row(strip.as_flattened_mut(), 3);
     }
 }
 
@@ -1229,5 +1249,36 @@ mod tests {
             assert!(v.is_finite(), "bt2390 non-finite {v}");
             assert!((0.0..=0.5).contains(&v), "bt2390 out of [0, target]: {v}");
         }
+    }
+
+    #[test]
+    fn hable_negative_poles_mobius_and_tuned_reinhard_extreme_inputs_stay_finite() {
+        // Regression test for #39: Hable negative wide-gamut poles, Mobius f32::MAX, TunedReinhard 2e38.
+        for v in [-2.0_f32, -1.6043356, -0.062331103, -0.0623, 0.0, 1e20] {
+            let y = hable_filmic(v);
+            assert!(y.is_finite() && (0.0..=1.0).contains(&y), "hable({v})={y}");
+        }
+        let mut hable_strip = [[-0.062331103_f32, -2.0, 1e20]; 9];
+        ToneMapCurve::HableFilmic.map_strip_simd(&mut hable_strip);
+        for px in &hable_strip {
+            assert_eq!(px[0], 0.0);
+            assert_eq!(px[1], 0.0);
+            assert!((px[2] - 1.0).abs() < 1e-6);
+        }
+
+        let mob = ToneMapCurve::Mobius {
+            source_peak: f32::MAX,
+            knee: 0.8,
+        };
+        let mout = mob.map_rgb([10.0, 100.0, 1e20]);
+        assert!(mout.iter().all(|v| v.is_finite() && *v >= 0.0));
+
+        let tr = ToneMapCurve::TunedReinhard {
+            content_max_nits: 4000.0,
+            display_max_nits: 100.0,
+            luma: crate::LUMA_BT709,
+        };
+        let trout = tr.map_rgb([2.0e38; 3]);
+        assert!(trout.iter().all(|v| v.is_finite() && *v > 0.0));
     }
 }

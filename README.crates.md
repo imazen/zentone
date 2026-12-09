@@ -11,11 +11,9 @@
   </picture>
 </a>
 
-HDR to SDR tone mapping curves in safe Rust. Classical curves (Hable, Narkowicz, ACES, AgX, Möbius), ITU-R BT.2408 / BT.2446 Methods B and C, the darktable/Blender filmic spline, and an ISO 21496-1 / Apple Ultra HDR gain-map splitter. The production-best HDR→SDR curve from the 2026-06-22 audited shootout — BT.2446 Method A — graduated to [`zenpixels-convert`](https://lib.rs/crates/zenpixels-convert), where it composes into a one-call `HdrToSdr` pipeline with primary conversion and OKLch soft compression; the deprecated Reinhard family in `curves` is queued for removal in the next breaking release.
+HDR-to-SDR tone-mapping curves and an ISO 21496-1 / Ultra HDR gain-map splitter for linear-light RGB images.
 
-zentone is a **curve library**, not a color pipeline. It expects linear-light f32 input and returns linear-light f32 output. Transfer-function decode/encode (PQ, HLG, sRGB), primary conversion, and ICC handling live elsewhere — `linear-srgb` for the math, `zenpixels-convert` for format negotiation. The `pipeline` module composes a few of those pieces into fused PQ/HLG → sRGB strip kernels for the common case. There's no codec dependency.
-
-> **Active development as of June 2026.** Public APIs may rename or reorganize through the next few minor releases; anything under the `experimental` feature is explicitly unstable and may change without semver bumps. Pin minor versions and read `CHANGELOG.md` before upgrading. The 0.2.0 release relocated `Bt2446A` (the production-best HDR→SDR curve per the 2026-06-22 shootout) to [`zenpixels-convert`](https://lib.rs/crates/zenpixels-convert), removed the bundled `HdrToSdr` wrapper in favor of the convert crate's richer pipeline (primary conversion + OKLch soft compression), and deprecated the channel-independent Reinhard family.
+zentone is a curve library rather than a full color pipeline: it maps linear-light `f32` HDR values to linear SDR and pairs with [`linear-srgb`](https://lib.rs/crates/linear-srgb) and [`zenpixels-convert`](https://lib.rs/crates/zenpixels-convert) for transfer functions, primaries, and ICC handling.
 
 ## Quick start
 
@@ -24,7 +22,13 @@ zentone is a **curve library**, not a color pipeline. It expects linear-light f3
 zentone = "0.2"
 ```
 
-Or `cargo add zentone`. `std` and `avx512` are on by default; build with `--no-default-features` for `no_std`, and add `experimental` for the adaptive/streaming tonemappers.
+Or `cargo add zentone`.
+
+## Upgrading from 0.1
+
+In 0.2.0, `Bt2446A` graduated to [`zenpixels-convert`](https://lib.rs/crates/zenpixels-convert) (where it composes with primary conversion and OKLch soft compression), the bundled `HdrToSdr` wrapper was removed in favor of that pipeline, and the channel-independent Reinhard family was deprecated. APIs under `experimental` remain semver-unstable.
+
+## Examples
 
 A per-pixel curve, no setup:
 
@@ -116,12 +120,13 @@ SIMD dispatch goes through [`archmage`](https://docs.rs/archmage) and [`magetype
 
 - `std` (default) — passes through to `linear-srgb`, `archmage`, and `magetypes`.
 - `avx512` (default) — gates the AVX-512 (`v4`) magetypes tier in `archmage` and `magetypes`. Disable to fall back to AVX2 as the top tier.
-- `experimental` — opt-in. Adds `Aces2OutputTransform`, `AdaptiveTonemapper`, `StreamingTonemapper`, `ProfileToneCurve`, and `detect_standard`. Light test coverage; APIs may change without semver bumps until stabilized.
+- `zenpixels` — opt-in. Adds `gainmap::normalized_linear_to_hlg_buffer`, streaming a `zenpixels::PixelView` row-by-row into a `BT.2100 HLG` `zenpixels::PixelBuf` (requires `zenpixels 0.6`).
+- `experimental` — opt-in. Adds `Aces2OutputTransform`, `Aces2DisplayTransform`, `aces` (ACEScct/ACEScc, ASC CDL, ACES 1.3 RGC), `AdaptiveTonemapper`, `StreamingTonemapper`, `ProfileToneCurve`, and `detect_standard`. Light test coverage; APIs may change without semver bumps until stabilized.
 
 ## Compatibility
 
 - **MSRV:** Rust 1.89, 2024 edition.
-- **CI:** Linux x86_64, Windows ARM64 (`windows-11-arm`), macOS Intel + Apple Silicon, i686-unknown-linux-gnu (via `cross`), `wasm32-wasip1` (unit tests under wasmtime), `wasm32-unknown-unknown` (build check), `thumbv7em-none-eabihf` (no_std build check).
+- **CI:** Linux x86_64, Windows ARM64 (`windows-11-arm`), macOS Apple Silicon, i686-unknown-linux-gnu (via `cross`), `wasm32-wasip1` (unit tests under wasmtime), `wasm32-unknown-unknown` (build check), `thumbv7em-none-eabihf` (no_std build check).
 
 ## Reference parity
 

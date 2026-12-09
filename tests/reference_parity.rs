@@ -713,6 +713,8 @@ fn gamut_conversions_match_libultrahdr_within_rounding() {
         "p3_to_bt709",
         "bt709_to_bt2100",
         "bt2100_to_bt709",
+        "bt2100_to_p3",
+        "p3_to_bt2100",
     ];
     for conv in TIGHT {
         let err = errors.get(*conv).copied().unwrap_or(f32::INFINITY);
@@ -722,56 +724,6 @@ fn gamut_conversions_match_libultrahdr_within_rounding() {
         );
     }
     println!("gamut tight: {errors:?}");
-}
-
-/// Documented divergence: zentone's `BT2020_TO_P3` and `P3_TO_BT2020`
-/// matrices do not numerically match libultrahdr's `kBt2100ToP3` and
-/// `kP3ToBt2100`.
-///
-/// Specifically, zentone's `BT2020_TO_P3` row 2 is
-/// `[-0.0028, -0.0196, 1.0219]`, while libultrahdr quotes
-/// `[0.002822, -0.019598, 1.016777]`. The first coefficient flipped sign
-/// (libultrahdr says +0.0028 for the R contribution to B, zentone says
-/// -0.0028) and the diagonal is 1.0219 vs 1.016777. Net effect: at unit
-/// blue input, the two matrices' B output differs by 0.005, a real
-/// 5× the rounding budget.
-///
-/// This is not a zentone bug — both matrices roundtrip cleanly with their
-/// own inverse — but it means a zentone BT.2020→P3 rendering will be
-/// numerically different from libultrahdr's. Anyone needing bit parity
-/// with libultrahdr's gain-map applier should compose conversions
-/// through BT.709 (BT.2020 → BT.709 → P3) instead, since the BT.709
-/// matrices DO match libultrahdr.
-///
-/// We assert the divergence is at most 1e-2 (so a regression that made
-/// it worse would still trip), and emit the value for visibility.
-#[test]
-fn gamut_p3_bt2020_documented_divergence() {
-    let errors = collect_gamut_errors();
-    let bt2020_to_p3 = errors.get("bt2100_to_p3").copied().unwrap_or(0.0);
-    let p3_to_bt2020 = errors.get("p3_to_bt2100").copied().unwrap_or(0.0);
-
-    // The divergence is real but bounded; if it ever grew past 1e-2 the
-    // matrices likely got reauthored and this test is a tripwire.
-    assert!(
-        bt2020_to_p3 < 1e-2,
-        "BT.2020→P3 divergence {bt2020_to_p3:.6e} ≥ 1e-2 (matrix rewrite?)"
-    );
-    assert!(
-        p3_to_bt2020 < 1e-2,
-        "P3→BT.2020 divergence {p3_to_bt2020:.6e} ≥ 1e-2 (matrix rewrite?)"
-    );
-    // And the divergence is genuinely there — assert it's NOT below the
-    // tight tolerance, otherwise this documentation is stale.
-    assert!(
-        bt2020_to_p3 > 1.5e-3 || p3_to_bt2020 > 1.5e-3,
-        "BT.2020↔P3 now agrees within tight tolerance — \
-         move these into the strict test and remove this divergence doc"
-    );
-    println!(
-        "gamut documented divergence: BT.2020→P3 max_err_per_unit={bt2020_to_p3:.6e}, \
-         P3→BT.2020 max_err_per_unit={p3_to_bt2020:.6e}"
-    );
 }
 
 // ============================================================================

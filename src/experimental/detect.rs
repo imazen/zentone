@@ -119,8 +119,12 @@ pub fn detect_standard(lut: &[f32], max_hdr: f32, threshold: f32) -> Option<Dete
             }
             let tm = Bt2408Tonemapper::new(cn, dn);
             let rms = compute_rms(lut, max_hdr, |x| {
-                // Bt2408 operates on content-normalized linear; scale x by content_nits
-                let nits = x * cn;
+                // Bt2408 operates on content-normalized linear; map [0, max_hdr] to [0, cn].
+                let nits = if max_hdr > 0.0 {
+                    (x / max_hdr) * cn
+                } else {
+                    0.0
+                };
                 tm.tonemap_nits(nits) / dn
             });
             if rms < threshold {
@@ -235,5 +239,15 @@ mod tests {
             .collect();
         let result = detect_standard(&lut, 4.0, 0.01);
         assert!(result.is_none(), "random LUT should not match");
+    }
+
+    #[test]
+    fn detect_bt2408_scaled_by_max_hdr() {
+        let tm = Bt2408Tonemapper::new(4000.0, 100.0);
+        let max_hdr = 4.0;
+        let lut = generate_lut(max_hdr, |x| tm.tonemap_nits((x / max_hdr) * 4000.0) / 100.0);
+        let detected = detect_standard(&lut, max_hdr, 0.01).expect("should detect Bt2408");
+        assert_eq!(detected.name, "Bt2408");
+        assert!(detected.rms_error < 1e-5, "rms: {}", detected.rms_error);
     }
 }

@@ -65,9 +65,9 @@ impl ProfileToneCurve {
         Some(Self { lut })
     }
 
-    /// Build from a pre-built LUT (must have exactly `LUT_SIZE + 1` entries).
+    /// Build from a pre-built LUT (must have exactly `LUT_SIZE + 1` finite entries).
     pub fn from_lut(lut: Vec<f32>) -> Option<Self> {
-        if lut.len() != LUT_SIZE + 1 {
+        if lut.len() != LUT_SIZE + 1 || lut.iter().any(|v| !v.is_finite()) {
             return None;
         }
         Some(Self { lut })
@@ -135,15 +135,24 @@ impl ToneMap for ProfileLuminance<'_> {
     #[inline]
     fn map_rgb(&self, rgb: [f32; 3]) -> [f32; 3] {
         let lum = rgb[0] * self.luma[0] + rgb[1] * self.luma[1] + rgb[2] * self.luma[2];
-        if lum <= 1e-10 {
+        if lum.is_nan() || lum <= 1e-10 {
             return [0.0, 0.0, 0.0];
+        }
+        if !lum.is_finite() {
+            // Avoid `mapped / +inf == 0.0` collapse on huge finite RGB (e.g. `[2e38; 3]`).
+            let top = self.curve.eval(1.0).clamp(0.0, 1.0);
+            return [
+                if rgb[0] > 0.0 { top } else { 0.0 },
+                if rgb[1] > 0.0 { top } else { 0.0 },
+                if rgb[2] > 0.0 { top } else { 0.0 },
+            ];
         }
         let mapped = self.curve.eval(lum.min(1.0));
         let ratio = mapped / lum;
         [
-            (rgb[0] * ratio).min(1.0),
-            (rgb[1] * ratio).min(1.0),
-            (rgb[2] * ratio).min(1.0),
+            (rgb[0] * ratio).clamp(0.0, 1.0),
+            (rgb[1] * ratio).clamp(0.0, 1.0),
+            (rgb[2] * ratio).clamp(0.0, 1.0),
         ]
     }
 }
@@ -330,5 +339,25 @@ mod tests {
     fn from_xy_pairs_rejects_single_point() {
         let too_short = alloc::vec![0.5_f32, 0.5];
         assert!(ProfileToneCurve::from_xy_pairs(&too_short).is_none());
+    }
+
+    #[test]
+    fn issue42_from_lut_rejects_nonfinite_and_luminance_overflow_stays_bright() {
+        let mut bad_lut = alloc::vec![0.5_f32; LUT_SIZE + 1];
+        bad_lut[100] = f32::NAN;
+        assert!(ProfileToneCurve::from_lut(bad_lut).is_none());
+
+        let curve = ProfileToneCurve::identity();
+        let view = curve.luminance(LUMA_BT709);
+        let bright = view.map_rgb([2.0e38, 2.0e38, 2.0e38]);
+        assert!(
+            bright.iter().all(|&v| v.is_finite() && v > 0.9),
+            "overflow collapsed to black: {bright:?}"
+        );
+        let neg = view.map_rgb([-0.5, 0.8, 0.2]);
+        assert!(
+            neg.iter().all(|&v| (0.0..=1.0).contains(&v)),
+            "negative channel leaked unclamped: {neg:?}"
+        );
     }
 }

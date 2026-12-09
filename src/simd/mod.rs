@@ -296,14 +296,17 @@ fn hable_3_tier(token: Token, row: &mut [f32]) {
         }
         1.0 / p(11.2)
     });
+    let zero = f32x8::zero_t(token);
     let one = f32x8::splat_t(token, 1.0);
     let xmax = f32x8::splat_t(token, HABLE_X_MAX);
-    let neg_xmax = f32x8::splat_t(token, -HABLE_X_MAX);
     let (chunks, tail) = f32x8::partition_slice_mut_t(token, row);
     for chunk in chunks.iter_mut() {
-        let x = (f32x8::load_t(token, chunk).min(xmax).max(neg_xmax)) * exp;
+        let v_raw = f32x8::load_t(token, chunk);
+        let pos = v_raw.simd_gt(zero);
+        let v = f32x8::blend(pos, v_raw, zero).min(xmax);
+        let x = v * exp;
         let r = ((x * (a * x + cb) + de) / (x * (a * x + bv) + df) - ef) * ws;
-        r.min(one).store(chunk);
+        f32x8::blend(pos, r.min(one), zero).store(chunk);
     }
     for v in tail.iter_mut() {
         *v = crate::curves::hable_filmic(*v);
@@ -325,15 +328,18 @@ fn hable_4_tier(token: Token, row: &mut [f32]) {
         }
         1.0 / p(11.2)
     });
+    let zero = f32x8::zero_t(token);
     let one = f32x8::splat_t(token, 1.0);
     let xmax = f32x8::splat_t(token, HABLE_X_MAX);
-    let neg_xmax = f32x8::splat_t(token, -HABLE_X_MAX);
     let (chunks, tail) = f32x8::partition_slice_mut_t(token, row);
     for chunk in chunks.iter_mut() {
         let alphas = [chunk[3], chunk[7]];
-        let x = (f32x8::load_t(token, chunk).min(xmax).max(neg_xmax)) * exp;
+        let v_raw = f32x8::load_t(token, chunk);
+        let pos = v_raw.simd_gt(zero);
+        let v = f32x8::blend(pos, v_raw, zero).min(xmax);
+        let x = v * exp;
         let r = ((x * (a * x + cb) + de) / (x * (a * x + bv) + df) - ef) * ws;
-        r.min(one).store(chunk);
+        f32x8::blend(pos, r.min(one), zero).store(chunk);
         chunk[3] = alphas[0];
         chunk[7] = alphas[1];
     }

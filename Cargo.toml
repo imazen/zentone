@@ -13,6 +13,8 @@ categories = ["multimedia::images", "graphics", "no-std"]
 exclude = [
     "docs/",
     "apidoc/",
+    "dev/",
+    "AGENTS.md",
     "CLAUDE.md",
     "CONTEXT-HANDOFF.md",
     "FEEDBACK.md",
@@ -20,11 +22,14 @@ exclude = [
     ".github/",
     ".workongoing",
     ".gitignore",
+    "codecov.yml",
     "Cross.toml",
     "justfile",
     "fuzz/",
     "reference-checks/",
     "benchmarks/",
+    "benches/",
+    "examples/",
     "GAIN-MAP-ARCHITECTURE.md",
     "tests/",
 ]
@@ -49,7 +54,7 @@ _dev = ["archmage/testable_dispatch"]
 # until stabilized. (The ISO 21496-1 / Apple Ultra HDR gain-map splitter formerly
 # gated here graduated to the always-available `gainmap` module.)
 experimental = []
-# Optional zenpixels integration: PixelSlice/PixelBuffer-level entry points
+# Optional zenpixels integration: PixelView/PixelBuf-level entry points
 # (e.g. `gainmap::normalized_linear_to_hlg_buffer`) wrapping the dep-free
 # `&mut [f32]` row kernels. The core stays container-agnostic.
 zenpixels = ["dep:zenpixels"]
@@ -66,8 +71,8 @@ hdr-shootout = []
 __polyfit-tools = []
 
 [dependencies]
-linear-srgb = { version = "0.6.12", default-features = false, features = ["transfer"] }
-zenpixels = { version = ">=0.2.14, <0.4.0", optional = true, default-features = false }
+linear-srgb = { version = "0.7.1", default-features = false, features = ["transfer"] }
+zenpixels = { version = "0.6.0", optional = true, default-features = false }
 libm = { version = "0.2.16", default-features = false }
 archmage = { version = "0.9.33", default-features = false, features = ["macros"] }
 magetypes = { version = "0.9.33", default-features = false }

@@ -41,7 +41,6 @@ pub(crate) struct Bt2408Params {
     pub luma: [f32; 3],
     pub content_max_nits: f32,
     pub display_max_nits: f32,
-    pub inv_display_max: f32,
     pub content_min_pq: f32,
     pub content_range_pq: f32,
     pub inv_content_range_pq: f32,
@@ -64,7 +63,6 @@ pub(crate) fn bt2408_yrgb_tier(token: Token, row: &mut [[f32; 3]], p: &Bt2408Par
     let lb = f32x8::splat_t(token, p.luma[2]);
     let cmax = f32x8::splat_t(token, p.content_max_nits);
     let dmax = f32x8::splat_t(token, p.display_max_nits);
-    let inv_dmax = f32x8::splat_t(token, p.inv_display_max);
     let cmin_pq = f32x8::splat_t(token, p.content_min_pq);
     let inv_range = f32x8::splat_t(token, p.inv_content_range_pq);
     let range_pq = f32x8::splat_t(token, p.content_range_pq);
@@ -132,8 +130,7 @@ pub(crate) fn bt2408_yrgb_tier(token: Token, row: &mut [[f32; 3]], p: &Bt2408Par
         let above = signal_nits.simd_gt(cutoff);
         let safe_signal = signal_nits.max(pos_eps);
         let scale_above = (new_lum / safe_signal) * normalizer;
-        let scale_below = new_lum * inv_dmax;
-        let scale = f32x8::blend(above, scale_above, scale_below);
+        let scale = f32x8::blend(above, scale_above, normalizer);
 
         let pos = signal_nits.simd_gt(zero);
         let nr = f32x8::blend(pos, r * scale, zero).to_array();
@@ -167,7 +164,6 @@ pub(crate) fn bt2408_maxrgb_tier(token: Token, row: &mut [[f32; 3]], p: &Bt2408P
     let inv_10000 = f32x8::splat_t(token, 1.0 / 10000.0);
     let cmax = f32x8::splat_t(token, p.content_max_nits);
     let dmax = f32x8::splat_t(token, p.display_max_nits);
-    let inv_dmax = f32x8::splat_t(token, p.inv_display_max);
     let cmin_pq = f32x8::splat_t(token, p.content_min_pq);
     let inv_range = f32x8::splat_t(token, p.inv_content_range_pq);
     let range_pq = f32x8::splat_t(token, p.content_range_pq);
@@ -230,8 +226,7 @@ pub(crate) fn bt2408_maxrgb_tier(token: Token, row: &mut [[f32; 3]], p: &Bt2408P
         let above = signal_nits.simd_gt(cutoff);
         let safe_signal = signal_nits.max(pos_eps);
         let scale_above = (new_lum / safe_signal) * normalizer;
-        let scale_below = new_lum * inv_dmax;
-        let scale = f32x8::blend(above, scale_above, scale_below);
+        let scale = f32x8::blend(above, scale_above, normalizer);
 
         let pos = signal_nits.simd_gt(zero);
         let nr = f32x8::blend(pos, r * scale, zero).to_array();
@@ -279,9 +274,9 @@ fn bt2408_make_luma_scale_scalar(signal_nits: f32, p: &Bt2408Params) -> f32 {
     let new_lum = d4.min(p.display_max_nits).max(0.0);
     let min_luminance = 1e-6;
     if signal_nits <= min_luminance {
-        new_lum * p.inv_display_max
+        p.normalizer
     } else {
-        (new_lum / signal_nits.max(min_luminance)) * p.normalizer
+        (new_lum / signal_nits) * p.normalizer
     }
 }
 
@@ -593,11 +588,21 @@ pub(crate) fn filmic_spline_tier(token: Token, row: &mut [[f32; 3]], p: &FilmicS
     let m1_lin = f32x8::splat_t(token, p.m1_lin);
     let inv_sigma_toe = f32x8::splat_t(token, 1.0 / p.sigma_toe);
     let inv_sigma_shoulder = f32x8::splat_t(token, 1.0 / p.sigma_shoulder);
-    let sat = f32x8::splat_t(token, p.saturation);
-    let sat2 = f32x8::splat_t(token, 0.5 / sqrtf(p.saturation));
+    let sat_pos = p.saturation.max(0.0);
+    let sat = f32x8::splat_t(token, sat_pos);
+    let sat2 = f32x8::splat_t(
+        token,
+        if sat_pos > 0.0 {
+            0.5 / sqrtf(sat_pos)
+        } else {
+            0.0
+        },
+    );
     let inv_ln2 = f32x8::splat_t(token, 1.0 / core::f32::consts::LN_2);
     let ratio_lim = f32x8::splat_t(token, FILMIC_RATIO_LIMIT);
     let neg_ratio_lim = f32x8::splat_t(token, -FILMIC_RATIO_LIMIT);
+    let pos_max = f32x8::splat_t(token, f32::MAX);
+    let neg_max = f32x8::splat_t(token, -f32::MAX);
 
     let mut iter = row.chunks_exact_mut(8);
     for chunk in &mut iter {
@@ -609,11 +614,11 @@ pub(crate) fn filmic_spline_tier(token: Token, row: &mut [[f32; 3]], p: &FilmicS
             ga[i] = px[1];
             ba[i] = px[2];
         }
-        let r = f32x8::load_t(token, &ra);
-        let g = f32x8::load_t(token, &ga);
-        let b = f32x8::load_t(token, &ba);
+        let r = f32x8::load_t(token, &ra).max(neg_max).min(pos_max);
+        let g = f32x8::load_t(token, &ga).max(neg_max).min(pos_max);
+        let b = f32x8::load_t(token, &ba).max(neg_max).min(pos_max);
 
-        let norm0 = (lr * r + lg * g + lb * b).max(norm_floor);
+        let norm0 = (lr * r + lg * g + lb * b).max(norm_floor).min(pos_max);
         let inv_norm = one / norm0;
         // Same ±FILMIC_RATIO_LIMIT cap as the scalar path (zentone#24): keeps
         // the negative-shift and the desaturation blend finite.
