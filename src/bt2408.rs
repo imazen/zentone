@@ -7,7 +7,7 @@
 
 use linear_srgb::default::{linear_to_pq as pq_oetf, pq_to_linear as pq_eotf};
 
-use crate::{LUMA_BT709, ToneMap};
+use crate::{LUMA_BT2020, ToneMap};
 
 /// Color space in which the EETF tone mapping is applied.
 ///
@@ -39,6 +39,11 @@ pub enum EetfSpace {
     /// by max ratio. Preserves chromaticity; avoids YRGB blow-up on
     /// saturated colors with low luminance weight.
     MaxRgb,
+    /// ICtCp (ITU-R BT.2100-3 Table 6 + BT.2390-12 §5.4.1 / BT.2408 Annex 5):
+    /// converts BT.2020 linear RGB to `ICtCp`, applies the EETF to intensity
+    /// `I`, and scales chroma `(Ct, Cp)` by `min(E2 / E1, E1 / E2)` to
+    /// preserve hue while smoothly desaturating clipped highlights.
+    Ictcp,
 }
 
 /// BT.2408 tone mapper operating in PQ perceptual domain.
@@ -70,6 +75,7 @@ pub enum EetfSpace {
 /// // Output is display-normalized: 1.0 = 1000 nits.
 /// assert!(sdr.iter().all(|&c| (0.0..=1.0).contains(&c)));
 /// ```
+#[derive(Debug, Clone)]
 pub struct Bt2408Tonemapper {
     content_min_pq: f32,
     content_range_pq: f32,
@@ -87,30 +93,39 @@ pub struct Bt2408Tonemapper {
 }
 
 impl Bt2408Tonemapper {
-    /// Create a new BT.2408 tonemapper with BT.709 luminance coefficients.
+    /// Create a new BT.2408 tonemapper with BT.2020 luminance coefficients
+    /// (per ITU-R BT.2408-8 Annex 5: `Y = 0.2627*R + 0.6780*G + 0.0593*B`).
+    ///
+    /// For BT.709-primary input, use [`with_luma`](Self::with_luma) with
+    /// [`LUMA_BT709`](crate::LUMA_BT709).
     ///
     /// - `content_max_nits` — peak luminance of source content (e.g. 4000).
     /// - `display_max_nits` — peak luminance of target display (e.g. 1000).
     pub fn new(content_max_nits: f32, display_max_nits: f32) -> Self {
-        Self::with_luma(content_max_nits, display_max_nits, LUMA_BT709)
+        Self::with_luma(content_max_nits, display_max_nits, LUMA_BT2020)
     }
 
-    /// Create a new BT.2408 tonemapper with explicit luminance coefficients.
-    ///
-    /// Pass [`LUMA_BT709`] or [`LUMA_BT2020`](crate::LUMA_BT2020) depending
-    /// on the source gamut.
     /// Create with maxRGB application space (preserves chromaticity on
-    /// saturated highlights). Uses BT.709 luminance for the `tonemap_nits`
+    /// saturated highlights). Uses BT.2020 luminance for the `tonemap_nits`
     /// helper.
     pub fn max_rgb(content_max_nits: f32, display_max_nits: f32) -> Self {
-        let mut s = Self::with_luma(content_max_nits, display_max_nits, LUMA_BT709);
+        let mut s = Self::with_luma(content_max_nits, display_max_nits, LUMA_BT2020);
         s.space = EetfSpace::MaxRgb;
+        s
+    }
+
+    /// Create with ITU-R BT.2100-3 `ICtCp` application space and BT.2390-12
+    /// §5.4.1 / BT.2408 Annex 5 chroma scaling (`min(E2 / E1, E1 / E2)`).
+    /// Expects BT.2020 linear RGB input (`1.0 = content_max_nits`).
+    pub fn ictcp(content_max_nits: f32, display_max_nits: f32) -> Self {
+        let mut s = Self::with_luma(content_max_nits, display_max_nits, LUMA_BT2020);
+        s.space = EetfSpace::Ictcp;
         s
     }
 
     /// Create a new BT.2408 tonemapper with explicit luminance coefficients.
     ///
-    /// Pass [`LUMA_BT709`] or [`LUMA_BT2020`](crate::LUMA_BT2020) depending
+    /// Pass [`LUMA_BT709`](crate::LUMA_BT709) or [`LUMA_BT2020`](crate::LUMA_BT2020) depending
     /// on the source gamut.
     pub fn with_luma(content_max_nits: f32, display_max_nits: f32, luma: [f32; 3]) -> Self {
         // BT.2408 Annex 5 Step 1+2: precompute PQ-domain normalization.
@@ -257,6 +272,86 @@ impl Bt2408Tonemapper {
 }
 
 impl Bt2408Tonemapper {
+    /// Apply the EETF directly to a PQ intensity value `e_pq` in `[0, 1]`.
+    #[inline]
+    fn eetf_pq(&self, e_pq: f32) -> f32 {
+        let e1 = (e_pq - self.content_min_pq) * self.inv_content_range_pq;
+        let e2 = if e1 < self.ks {
+            e1
+        } else {
+            let t = ((e1 - self.ks) * self.inv_one_minus_ks).clamp(0.0, 1.0);
+            let t2 = t * t;
+            let t3 = t2 * t;
+            let a = 2.0 * t3 - 3.0 * t2 + 1.0;
+            let b = t3 - 2.0 * t2 + t;
+            let c = -2.0 * t3 + 3.0 * t2;
+            a * self.ks + b * self.one_minus_ks + c * self.max_lum
+        };
+        let one_minus_e2 = 1.0 - e2;
+        let one_minus_e2_2 = one_minus_e2 * one_minus_e2;
+        let e3 = e2 + self.min_lum * (one_minus_e2_2 * one_minus_e2_2);
+        (e3 * self.content_range_pq + self.content_min_pq).clamp(0.0, 1.0)
+    }
+
+    /// ITU-R BT.2100-3 Table 6 ICtCp EETF with BT.2390-12 §5.4.1 chroma scaling.
+    #[inline]
+    fn map_rgb_ictcp(&self, rgb: [f32; 3]) -> [f32; 3] {
+        let r = (rgb[0].max(0.0) * self.content_max_nits).min(10000.0);
+        let g = (rgb[1].max(0.0) * self.content_max_nits).min(10000.0);
+        let b = (rgb[2].max(0.0) * self.content_max_nits).min(10000.0);
+        if r == 0.0 && g == 0.0 && b == 0.0 {
+            return [0.0, 0.0, 0.0];
+        }
+        // BT.2020 linear (nits) -> LMS (normalized to 10000 nits)
+        const INV_4096_10K: f32 = 1.0 / (4096.0 * 10000.0);
+        let l = (1688.0 * r + 2146.0 * g + 262.0 * b) * INV_4096_10K;
+        let m = (683.0 * r + 2951.0 * g + 462.0 * b) * INV_4096_10K;
+        let s = (99.0 * r + 309.0 * g + 3688.0 * b) * INV_4096_10K;
+
+        let lp = pq_oetf(l);
+        let mp = pq_oetf(m);
+        let sp = pq_oetf(s);
+
+        // L'M'S' -> ICtCp (BT.2100-3 Table 6)
+        const INV_4096: f32 = 1.0 / 4096.0;
+        let i_in = 0.5 * (lp + mp);
+        let ct = (6610.0 * lp - 13613.0 * mp + 7003.0 * sp) * INV_4096;
+        let cp = (17933.0 * lp - 17390.0 * mp - 543.0 * sp) * INV_4096;
+
+        let i_out = if self.content_max_nits <= self.display_max_nits {
+            i_in
+        } else {
+            self.eetf_pq(i_in)
+        };
+        let chroma_scale = if i_in > 1e-6 && i_out > 0.0 {
+            (i_out / i_in).min(i_in / i_out)
+        } else {
+            0.0
+        };
+        let ct_out = ct * chroma_scale;
+        let cp_out = cp * chroma_scale;
+
+        // ICtCp -> L'M'S'
+        let lp_out = (i_out + 0.008_609_037 * ct_out + 0.111_029_625 * cp_out).clamp(0.0, 1.0);
+        let mp_out = (i_out - 0.008_609_037 * ct_out - 0.111_029_625 * cp_out).clamp(0.0, 1.0);
+        let sp_out = (i_out + 0.560_031_36 * ct_out - 0.320_627_18 * cp_out).clamp(0.0, 1.0);
+
+        // L'M'S' -> LMS (nits) -> BT.2020 linear (display-normalized)
+        let l_out = pq_eotf(lp_out) * 10000.0;
+        let m_out = pq_eotf(mp_out) * 10000.0;
+        let s_out = pq_eotf(sp_out) * 10000.0;
+
+        let inv_disp = 1.0 / self.display_max_nits;
+        [
+            ((3.436_606_6 * l_out - 2.506_452 * m_out + 0.069_845_42 * s_out) * inv_disp)
+                .clamp(0.0, 1.0),
+            ((-0.791_329_56 * l_out + 1.983_600_5 * m_out - 0.192_270_9 * s_out) * inv_disp)
+                .clamp(0.0, 1.0),
+            ((-0.025_949_9 * l_out - 0.098_913_714 * m_out + 1.124_863_6 * s_out) * inv_disp)
+                .clamp(0.0, 1.0),
+        ]
+    }
+
     /// Pack the tonemapper's precomputed coefficients for the SIMD strip
     /// kernel.
     #[inline]
@@ -285,6 +380,7 @@ impl ToneMap for Bt2408Tonemapper {
                 self.luma[0] * rgb[0] + self.luma[1] * rgb[1] + self.luma[2] * rgb[2]
             }
             EetfSpace::MaxRgb => rgb[0].max(rgb[1]).max(rgb[2]),
+            EetfSpace::Ictcp => return self.map_rgb_ictcp(rgb),
         };
         let signal_nits = signal * self.content_max_nits;
         if signal_nits <= 0.0 {
@@ -297,15 +393,24 @@ impl ToneMap for Bt2408Tonemapper {
     fn map_strip_simd(&self, strip: &mut [[f32; 3]]) {
         let params = self.simd_params();
         match self.space {
-            EetfSpace::Yrgb => archmage::incant!(
-                crate::simd::curves::bt2408_yrgb_tier(strip, &params),
-                [v3, neon, wasm128, scalar]
-            ),
-            EetfSpace::MaxRgb => archmage::incant!(
-                crate::simd::curves::bt2408_maxrgb_tier(strip, &params),
-                [v3, neon, wasm128, scalar]
-            ),
+            EetfSpace::Yrgb => crate::simd::curves::bt2408_yrgb_strip(strip, &params),
+            EetfSpace::MaxRgb => crate::simd::curves::bt2408_maxrgb_strip(strip, &params),
+            EetfSpace::Ictcp => {
+                for px in strip.iter_mut() {
+                    *px = self.map_rgb_ictcp(*px);
+                }
+            }
         }
+    }
+
+    #[inline]
+    fn input_peak_nits(&self) -> Option<f32> {
+        Some(self.content_max_nits)
+    }
+
+    #[inline]
+    fn expects_bt709_primaries(&self) -> bool {
+        self.space == EetfSpace::Yrgb && self.luma == crate::LUMA_BT709
     }
 }
 
@@ -370,11 +475,12 @@ mod tests {
 
     #[test]
     fn bt2020_luma_affects_rgb_output() {
-        // Compare BT.709 vs BT.2020 on a heavily green-weighted pixel.
+        // Compare BT.709 vs default BT.2020 on a heavily green-weighted pixel.
         // The two weight matrices differ, so the luminance-driven scale
         // should produce detectably different outputs.
-        let tm_709 = Bt2408Tonemapper::new(4000.0, 1000.0);
-        let tm_2020 = Bt2408Tonemapper::with_luma(4000.0, 1000.0, crate::LUMA_BT2020);
+        let tm_709 = Bt2408Tonemapper::with_luma(4000.0, 1000.0, crate::LUMA_BT709);
+        let tm_2020 = Bt2408Tonemapper::new(4000.0, 1000.0);
+        assert_eq!(tm_2020.luma(), crate::LUMA_BT2020);
 
         let rgb = [0.1_f32, 0.9, 0.05]; // very green
         let out_709 = tm_709.map_rgb(rgb);
@@ -390,6 +496,24 @@ mod tests {
         assert!(
             any_different,
             "BT.709 and BT.2020 luma should diverge on green-heavy pixel, got {out_709:?} vs {out_2020:?}"
+        );
+    }
+
+    #[test]
+    fn ictcp_space_bounds_saturated_and_preserves_neutral() {
+        let tm = Bt2408Tonemapper::ictcp(4000.0, 1000.0);
+        assert_eq!(tm.space(), EetfSpace::Ictcp);
+        assert_eq!(tm.map_rgb([0.0, 0.0, 0.0]), [0.0, 0.0, 0.0]);
+        let peak = tm.map_rgb([1.0, 1.0, 1.0]);
+        for c in peak {
+            assert!((0.95..=1.0).contains(&c), "ICtCp peak white: {peak:?}");
+        }
+        // Saturated pure blue stays bounded in [0, 1] and smoothly desaturated.
+        let blue = tm.map_rgb([0.0, 0.0, 0.8]);
+        assert!(
+            blue.iter()
+                .all(|c| c.is_finite() && (0.0..=1.0).contains(c)),
+            "ICtCp blue out of bounds: {blue:?}"
         );
     }
 

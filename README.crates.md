@@ -64,6 +64,28 @@ tonemap_pq_to_srgb8_row_simd(&mut scratch, &pq, &mut srgb_out, &tm);
 
 `TonemapScratch` owns the per-chunk intermediates, caps working-set memory at `chunk_size` pixels regardless of strip length, and makes the pipelines allocation-free per call. One scratch per worker thread or video stream.
 
+Arbitrary input/output formats, bit depths (`u8`/`u16`/`f16`/`f32`), channel layouts (`RGB`/`RGBA`/`BGRA`), transfers (PQ/HLG/sRGB/ICC), and primaries via the opt-in `zenpixels-convert` feature:
+
+```rust
+use std::sync::Arc;
+use zenpixels::{DiffuseWhite, Nits, PixelFormat};
+use zenpixels_convert::{ConvertPolicy, RowPlan};
+use zentone::Bt2408Tonemapper;
+
+let policy = ConvertPolicy::display_sdr(
+    DiffuseWhite::BT2408,
+    Nits::new_positive_or_panic(203.0),
+)
+.with_tone_mapper(Arc::new(Bt2408Tonemapper::pipeline_managed()));
+
+let plan = RowPlan::build(
+    PixelFormat::RGB16_BT2100_PQ,
+    PixelFormat::RGB8_SRGB,
+    &policy,
+    Some(Nits::new_positive_or_panic(1000.0)),
+)?;
+```
+
 ISO 21496-1 / Ultra HDR gain-map splitter — round-trippable HDR ↔ (SDR, log2 gain):
 
 ```rust
@@ -92,7 +114,7 @@ The splitter emits raw f32 log2 gain; u8 quantization and gamma encoding are the
 | Family | Members |
 |---|---|
 | Stateless `ToneMapCurve` | `Narkowicz`, `HableFilmic`, `AcesAp1`, `Agx(AgxLook::{Default, Punchy, Golden})`, `Bt2390 { source_peak, target_peak }`, `Mobius { source_peak, knee }` (libplacebo's `mobius()`), `Clamp`. (The channel-independent `Reinhard`, `ExtendedReinhard`, `ReinhardJodie`, and `TunedReinhard` variants stay public for one more release but are queued for removal — they dispatch through the `#[deprecated]` + `#[doc(hidden)]` free functions `curves::reinhard_simple` / `reinhard_extended` / `reinhard_jodie`, superseded by `zenpixels_convert::hdr::Bt2446A` per the 2026-06-22 shootout.) |
-| ITU broadcast standards | `Bt2408Tonemapper` (BT.2408 Annex 5 PQ-domain Hermite, YRGB or MaxRGB), `Bt2446B` / `Bt2446C` (BT.2446 Methods B and C). Method A lives in [`zenpixels_convert::hdr::Bt2446A`](https://lib.rs/crates/zenpixels-convert) — the canonical home for the production-best HDR→SDR curve. |
+| ITU broadcast standards | `Bt2408Tonemapper` (BT.2408 Annex 5 PQ-domain Hermite, YRGB, MaxRGB, or ICtCp), `Bt2446B` / `Bt2446C` (BT.2446 Methods B and C). Method A lives in [`zenpixels_convert::hdr::Bt2446A`](https://lib.rs/crates/zenpixels-convert) — the canonical home for the production-best HDR→SDR curve. |
 | Filmic spline | `CompiledFilmicSpline` + `FilmicSplineConfig` (darktable/Blender rational spline with toe/linear/shoulder regions and per-pixel highlight desaturation) |
 | Luma curves for the splitter | `Bt2408Yrgb`, `ExtendedReinhardLuma`, `HableFilmic` (also re-exported as a stateless `ToneMapCurve` variant), and any `Bt2446{B,C}` / `CompiledFilmicSpline` (they implement `LumaToneMap` directly) |
 
@@ -121,6 +143,7 @@ SIMD dispatch goes through [`archmage`](https://docs.rs/archmage) and [`magetype
 - `std` (default) — passes through to `linear-srgb`, `archmage`, and `magetypes`.
 - `avx512` (default) — gates the AVX-512 (`v4`) magetypes tier in `archmage` and `magetypes`. Disable to fall back to AVX2 as the top tier.
 - `zenpixels` — opt-in. Adds `gainmap::normalized_linear_to_hlg_buffer`, streaming a `zenpixels::PixelView` row-by-row into a `BT.2100 HLG` `zenpixels::PixelBuf` (requires `zenpixels 0.6`).
+- `zenpixels-convert` — opt-in (implies `zenpixels`). Implements `zenpixels_convert::ToneMapper` on `Bt2408Tonemapper`, `Bt2446B`, `Bt2446C`, `CompiledFilmicSpline`, `ToneMapCurve`, and pipeline-managed descriptors (`Bt2408PipelineManaged`, `Bt2446BPipelineManaged`, `Bt2446CPipelineManaged`) for full format/bit-depth/transfer/ICC composition via `RowPlan` / `PixelPlan`.
 - `experimental` — opt-in. Adds `Aces2OutputTransform`, `Aces2DisplayTransform`, `aces` (ACEScct/ACEScc, ASC CDL, ACES 1.3 RGC), `AdaptiveTonemapper`, `StreamingTonemapper`, `ProfileToneCurve`, and `detect_standard`. Light test coverage; APIs may change without semver bumps until stabilized.
 
 ## Compatibility
@@ -135,9 +158,9 @@ Curves that claim a standard name are validated against their reference implemen
 ## Limitations
 
 - **No transfer-function support beyond what the pipelines need.** sRGB / PQ / HLG decode and encode live in [`linear-srgb`](https://lib.rs/crates/linear-srgb). zentone's `pipeline` module composes them for the PQ→sRGB and HLG→sRGB cases; for other combinations, do the linearization yourself and feed linear-light f32 in.
-- **No perceptual gamut mapping in the fused pipeline.** `pipeline` applies a hue-preserving `soft_clip` after the BT.2020→BT.709 matrix, which preserves channel ratios for out-of-gamut highlights. Hellwig 2022 JMh perceptual compression exists as the ACES 2.0 Output Transform (`experimental::Aces2OutputTransform`, usable as the curve of any `pipeline` kernel via `ToneMap`) but the pipeline's own gamut step is still the soft clip ([#14](https://github.com/imazen/zentone/issues/14)).
-- **Gain map encode/decode container handling.** zentone produces and consumes raw f32 log2 gain; ISO 21496-1 / Ultra HDR container math (MPF, XMP, gamma encoding, u8 quantization) lives in [`ultrahdr-core`](https://lib.rs/crates/ultrahdr-core).
-- **No pixel-format conversion.** Inputs are `&mut [f32]` or packed `&[[f32; 3]]` / `&[[f32; 4]]`. For u8/u16/planar buffers, convert first via `zenpixels-convert` or your own pipeline.
+- **No perceptual gamut mapping in the fused pipeline.** `pipeline` applies a hue-preserving `soft_clip` after the BT.2020→BT.709 matrix, which preserves channel ratios for out-of-gamut highlights. For OKLch perceptual gamut compression, plug any zentone curve into `zenpixels-convert` via the `zenpixels-convert` feature (and note `experimental::Aces2OutputTransform` expects AP0 input, not raw BT.2020).
+- **Gain map encode/decode container handling.** zentone produces and consumes raw f32 log2 gain; ISO 21496-1 / Ultra HDR container math (MPF, XMP, gamma encoding, u8 quantization) lives in [`zenpixels-convert`](https://lib.rs/crates/zenpixels-convert) / [`ultrahdr-core`](https://lib.rs/crates/ultrahdr-core).
+- **Pixel-format conversion lives in `zenpixels-convert`.** Core `zentone` operates on linear `&mut [f32]` / `&[[f32; 3]]`. Enable `features = ["zenpixels-convert"]` to plug any zentone curve into `RowPlan` / `PixelPlan` for `u8`/`u16`/`f16`/`f32`, `RGB`/`RGBA`/`BGRA`, ICC, PQ, and HLG buffers.
 
 ## Links
 

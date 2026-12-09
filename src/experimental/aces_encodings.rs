@@ -91,24 +91,28 @@ pub const ACES_WHITE: [f32; 2] = [0.32168, 0.33767];
 /// CIE D65, `[x, y]` as the ITU / sRGB specs round it.
 pub const D65_WHITE: [f32; 2] = [0.3127, 0.3290];
 
-fn xyy_to_xyz(x: f32, y: f32) -> [f32; 3] {
-    let yy = y.max(1e-10);
-    [x / yy, 1.0, (1.0 - x - y) / yy]
+fn xyy_to_xyz(x: f32, y: f32) -> Option<[f32; 3]> {
+    if !x.is_finite() || !y.is_finite() || y <= 0.0 {
+        return None;
+    }
+    Some([x / y, 1.0, (1.0 - x - y) / y])
 }
 
 /// Von Kries chromatic adaptation matrix from `src_white` to `dst_white`
 /// in the given cone space (`calculate_cat_matrix` in the CTL; XYZ in,
 /// XYZ out, row-vector convention `xyz_dst = xyz_src · M`). Returns `None`
-/// for a degenerate cone matrix or a white with a zero cone response.
+/// for a degenerate cone matrix, non-positive white `y`, or a zero cone response.
 #[must_use]
 pub fn chromatic_adaptation_matrix(
     src_white: [f32; 2],
     dst_white: [f32; 2],
     cone_response: &[[f32; 3]; 3],
 ) -> Option<[[f32; 3]; 3]> {
-    let src = mul_vm(xyy_to_xyz(src_white[0], src_white[1]), cone_response);
-    let dst = mul_vm(xyy_to_xyz(dst_white[0], dst_white[1]), cone_response);
-    if src.iter().any(|v| *v == 0.0 || !v.is_finite()) || dst.iter().any(|v| !v.is_finite()) {
+    let src = mul_vm(xyy_to_xyz(src_white[0], src_white[1])?, cone_response);
+    let dst = mul_vm(xyy_to_xyz(dst_white[0], dst_white[1])?, cone_response);
+    if src.iter().any(|v| *v == 0.0 || !v.is_finite())
+        || dst.iter().any(|v| *v == 0.0 || !v.is_finite())
+    {
         return None;
     }
     let vk = [
@@ -277,7 +281,7 @@ impl AscCdl {
         let mut out = [0.0f32; 3];
         for c in 0..3 {
             let v = rgb[c] * self.slope[c] + self.offset[c];
-            out[c] = if v >= 0.0 { powf(v, self.power[c]) } else { v };
+            out[c] = if v > 0.0 { powf(v, self.power[c]) } else { v };
         }
         out
     }
@@ -295,6 +299,10 @@ impl AscCdl {
     #[inline]
     fn desaturate(&self, rgb: [f32; 3]) -> [f32; 3] {
         let luma = rgb[0] * CDL_LUMA[0] + rgb[1] * CDL_LUMA[1] + rgb[2] * CDL_LUMA[2];
+        if self.saturation == 0.0 {
+            // CLF / OpenColorIO convention: inverse of sat == 0 collapses to luma.
+            return [luma, luma, luma];
+        }
         let inv = 1.0 / self.saturation;
         [
             luma + inv * (rgb[0] - luma),
@@ -348,7 +356,7 @@ impl AscCdl {
         let d = self.desaturate(rgb);
         let mut out = [0.0f32; 3];
         for c in 0..3 {
-            let v = if d[c] >= 0.0 {
+            let v = if d[c] > 0.0 {
                 powf(d[c], 1.0 / self.power[c])
             } else {
                 d[c]
@@ -600,8 +608,8 @@ mod tests {
         // CAT02 differs from Bradford but is a proper adaptation too.
         let cat02 =
             chromatic_adaptation_matrix(ACES_WHITE, D65_WHITE, &CONE_RESP_MAT_CAT02).unwrap();
-        let w = mul_vm(xyy_to_xyz(ACES_WHITE[0], ACES_WHITE[1]), &cat02);
-        let d65 = xyy_to_xyz(D65_WHITE[0], D65_WHITE[1]);
+        let w = mul_vm(xyy_to_xyz(ACES_WHITE[0], ACES_WHITE[1]).unwrap(), &cat02);
+        let d65 = xyy_to_xyz(D65_WHITE[0], D65_WHITE[1]).unwrap();
         for c in 0..3 {
             assert!((w[c] - d65[c]).abs() < 1e-5, "{w:?} vs {d65:?}");
         }
@@ -796,27 +804,18 @@ mod tests {
             let got = match (r[1], r[2]) {
                 ("asc", "fwd") => cdl.apply(inp),
                 ("noclamp", "fwd") => cdl.apply_no_clamp(inp),
-                ("asc", "inv") => {
-                    if !cdl.is_invertible() {
-                        continue;
-                    }
-                    cdl.inverse(inp)
-                }
-                ("noclamp", "inv") => {
-                    if !cdl.is_invertible() {
-                        continue;
-                    }
-                    cdl.inverse_no_clamp(inp)
-                }
+                ("asc", "inv") => cdl.inverse(inp),
+                ("noclamp", "inv") => cdl.inverse_no_clamp(inp),
                 other => panic!("{other:?}"),
             };
             if want.iter().any(|v| !v.is_finite()) {
                 continue;
             }
+            let rel_tol = if cdl.is_invertible() { 2e-5 } else { 5e-5 };
             n += 1;
             for c in 0..3 {
                 assert!(
-                    close(got[c], want[c], 2e-5, 2e-5),
+                    close(got[c], want[c], 2e-5, rel_tol),
                     "{} {} {} {inp:?}: {got:?} vs {want:?}",
                     r[0],
                     r[1],
@@ -907,5 +906,9 @@ mod tests {
                 "RGC inverse pole {pole:?} -> {inv:?}"
             );
         }
+        // chromatic_adaptation_matrix rejects non-positive / non-finite white y.
+        assert!(bradford_matrix([0.3, 0.0], D65_WHITE).is_none());
+        assert!(bradford_matrix(D65_WHITE, [0.3, -0.1]).is_none());
+        assert!(bradford_matrix([f32::NAN, 0.3], D65_WHITE).is_none());
     }
 }

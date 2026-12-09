@@ -27,7 +27,8 @@
 ///   filmic) treat input as scene-linear with `1.0 = SDR diffuse white`.
 /// - **Output**: linear SDR RGB. Most curves produce values in `[0, 1]`;
 ///   some unclamped variants may slightly exceed (e.g.
-///   [`Bt2446C`](crate::Bt2446C) targets `[0, 1.09]` for super-whites).
+///   [`Bt2446C`](crate::Bt2446C) allows up to `109%` non-linear BT.1886
+///   super-white, `≈ 1.23` linear).
 /// - **Monotonic** on luminance: doubling the input never decreases the
 ///   output luminance. Per-channel curves are also per-channel monotonic;
 ///   matrix-based curves ([`AcesAp1`](crate::ToneMapCurve::AcesAp1),
@@ -86,6 +87,42 @@ pub trait ToneMap {
         for px in strip.iter_mut() {
             *px = self.map_rgb(*px);
         }
+    }
+
+    /// Physical luminance in nits (`cd/m²`) that corresponds to linear input
+    /// `1.0` for this tonemapper, if known.
+    ///
+    /// Used by the transfer-function pipelines in [`crate::pipeline`] to
+    /// rescale decoded PQ (`1.0 = 10 000 nits`) and HLG (`1.0 =
+    /// display_peak_nits`) linear light into the curve's expected domain before
+    /// invoking [`map_strip_simd`](Self::map_strip_simd):
+    ///
+    /// - Peak-normalized ITU curves ([`Bt2408Tonemapper`](crate::Bt2408Tonemapper),
+    ///   [`Bt2446B`](crate::Bt2446B), [`Bt2446C`](crate::Bt2446C)) return
+    ///   `Some(hdr_peak_nits)`.
+    /// - Scene-referred curves anchored at HDR Reference White
+    ///   ([`ToneMapCurve`](crate::ToneMapCurve),
+    ///   [`CompiledFilmicSpline`](crate::CompiledFilmicSpline)) return
+    ///   `Some(203.0)` (ITU-R BT.2408 diffuse white).
+    /// - Custom implementors default to `None` (no pipeline rescaling).
+    #[inline]
+    fn input_peak_nits(&self) -> Option<f32> {
+        None
+    }
+
+    /// Whether this tonemapper's internal matrices or luma weights expect
+    /// BT.709 / sRGB primaries rather than BT.2020.
+    ///
+    /// When `true`, the BT.2020 HDR pipelines in [`crate::pipeline`] apply the
+    /// `BT.2020 → BT.709` matrix **before** [`map_strip_simd`](Self::map_strip_simd)
+    /// (and still run hue-preserving soft-clipping afterwards) so BT.709-calibrated
+    /// curves such as [`ToneMapCurve::AcesAp1`](crate::ToneMapCurve::AcesAp1),
+    /// [`ToneMapCurve::Agx`](crate::ToneMapCurve::Agx), and BT.709-weighted
+    /// luma curves operate in their intended color space instead of double-shifting
+    /// BT.2020 primaries.
+    #[inline]
+    fn expects_bt709_primaries(&self) -> bool {
+        false
     }
 }
 

@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zentone.txt 252 lines (supported surface) | zentone.features.txt 198 added (features: avx512,experimental,hdr-shootout,std,zenpixels) | zentone.internal.txt 22 lines (22 hidden + 0 excluded-feature)
+# files: zentone.txt 266 lines (supported surface) | zentone.features.txt 214 added (features: avx512,experimental,hdr-shootout,std,zenpixels,zenpixels-convert) | zentone.internal.txt 26 lines (26 hidden + 0 excluded-feature)
 # arch-unique surface: (none — portable on every target)
 
 ## summary
@@ -14,24 +14,24 @@
 #   pub modules                                 7
 #   pub types (struct/enum/trait/alias)        31
 #   pub consts/statics                         13
-#   free functions                             43
-#   inherent methods                           51
+#   free functions                             45
+#   inherent methods                           62
 #   struct fields                              57
-#   enum variants                              39
-#   trait roster entries (type × trait)        62
+#   enum variants                              40
+#   trait roster entries (type × trait)        68
 #   auto-trait-complete types                  16
 #   auto-trait exceptions                       2
 #
 # per-module pub lines:
-#   (root)                          118
+#   (root)                          127
 #   curves                           32
-#   gainmap                          49
+#   gainmap                          52
 #   gamut                            16
-#   hlg                              10
+#   hlg                              11
 #   pipeline                          9
-#   sdr_hdr                           7
+#   sdr_hdr                           8
 
-## items (230 lines)
+## items (244 lines)
 
 pub mod zentone
 pub mod curves
@@ -73,6 +73,7 @@ pub const fn gainmap::HableFilmic::new() -> Self [also: (root)]
 pub fn gainmap::LumaGainMapSplitter<T>::apply_hlg_row(&self, &[f32], &[f32], &mut [f32], u8, f32, f32)
 pub fn gainmap::LumaGainMapSplitter<T>::apply_pq_row(&self, &[f32], &[f32], &mut [f32], u8, f32)
 pub fn gainmap::LumaGainMapSplitter<T>::apply_row(&self, &[f32], &[f32], &mut [f32], u8)
+pub fn gainmap::LumaGainMapSplitter<T>::apply_row_weighted(&self, &[f32], &[f32], &mut [f32], u8, f32)
 pub fn gainmap::LumaGainMapSplitter<T>::config(&self) -> &gainmap::SplitConfig
 pub fn gainmap::LumaGainMapSplitter<T>::curve(&self) -> &T
 pub fn gainmap::LumaGainMapSplitter<T>::new(T, gainmap::SplitConfig) -> Self
@@ -89,6 +90,7 @@ pub gainmap::SplitConfig::pre_desaturate: f32
 pub gainmap::SplitStats::clipped_sdr_pixels: u32
 pub gainmap::SplitStats::observed_max_log2: f32
 pub gainmap::SplitStats::observed_min_log2: f32
+pub fn gainmap::LumaToneMap::hdr_headroom_linear(&self) -> f32
 pub fn gainmap::LumaToneMap::map_luma(&self, f32) -> f32
 pub fn gainmap::hlg_to_normalized_linear_row(&mut [f32], u8, f32, f32)
 pub fn gainmap::hlg_to_normalized_linear_row_with_mode(&mut [f32], u8, f32, f32, pipeline::HlgOotfMode)
@@ -124,6 +126,7 @@ pub fn hlg::hlg_ootf_approx_row_simd(&mut [[f32; 3]], f32)
 pub fn hlg::hlg_ootf_row_simd(&mut [[f32; 3]], f32)
 pub fn hlg::hlg_system_gamma(f32) -> f32
 pub fn hlg::hlg_to_display([f32; 3], f32) -> [f32; 3]
+pub fn hlg::hlg_to_display_with_black([f32; 3], f32, f32) -> [f32; 3]
 pub mod pipeline
 pub enum pipeline::HlgOotfMode
 pub pipeline::HlgOotfMode::Exact
@@ -140,6 +143,7 @@ pub const sdr_hdr::OOTF_GAMMA_BBC: f32
 pub fn sdr_hdr::gamma_100_to_203(f32) -> f32
 pub fn sdr_hdr::gamma_203_to_100(f32) -> f32
 pub fn sdr_hdr::ootf_gamma_adjust(f32, f32) -> f32
+pub fn sdr_hdr::ootf_gamma_adjust_rgb([f32; 3], [f32; 3], f32) -> [f32; 3]
 pub fn sdr_hdr::scale_100_to_203(f32) -> f32
 pub fn sdr_hdr::scale_203_to_100(f32) -> f32
 #[non_exhaustive] pub enum AgxLook [also: curves]
@@ -147,6 +151,7 @@ pub AgxLook::Default
 pub AgxLook::Golden
 pub AgxLook::Punchy
 #[non_exhaustive] pub enum EetfSpace
+pub EetfSpace::Ictcp
 pub EetfSpace::MaxRgb
 pub EetfSpace::Yrgb
 #[non_exhaustive] pub enum Error
@@ -189,6 +194,7 @@ pub ToneMapCurve::TunedReinhard::luma: [f32; 3]
 pub struct Bt2408Tonemapper
 pub fn Bt2408Tonemapper::content_max_nits(&self) -> f32
 pub fn Bt2408Tonemapper::display_max_nits(&self) -> f32
+pub fn Bt2408Tonemapper::ictcp(f32, f32) -> Self
 pub fn Bt2408Tonemapper::luma(&self) -> [f32; 3]
 pub fn Bt2408Tonemapper::max_rgb(f32, f32) -> Self
 pub fn Bt2408Tonemapper::new(f32, f32) -> Self
@@ -199,10 +205,14 @@ pub struct Bt2408Yrgb(_) [also: gainmap]
 pub fn gainmap::Bt2408Yrgb::new(f32, f32) -> Self
 pub fn gainmap::Bt2408Yrgb::with_luma(f32, f32, [f32; 3]) -> Self
 pub struct Bt2446B
+pub fn Bt2446B::hdr_peak_nits(&self) -> f32
 pub fn Bt2446B::new(f32, f32) -> Self
+pub fn Bt2446B::sdr_peak_nits(&self) -> f32
 pub struct Bt2446C
+pub fn Bt2446C::hdr_peak_nits(&self) -> f32
 pub fn Bt2446C::inverse_tone_curve(&self, f32) -> f32
 pub fn Bt2446C::new(f32, f32) -> Self
+pub fn Bt2446C::sdr_peak_nits(&self) -> f32
 pub fn Bt2446C::tone_curve(&self, f32) -> f32
 pub fn Bt2446C::with_params(f32, f32, f32, f32, f32, f32, f32) -> Self
 pub struct CompiledFilmicSpline
@@ -230,6 +240,7 @@ pub struct LumaGainMapSplitter<T: gainmap::LumaToneMap> [also: gainmap]
 pub fn gainmap::LumaGainMapSplitter<T>::apply_hlg_row(&self, &[f32], &[f32], &mut [f32], u8, f32, f32)
 pub fn gainmap::LumaGainMapSplitter<T>::apply_pq_row(&self, &[f32], &[f32], &mut [f32], u8, f32)
 pub fn gainmap::LumaGainMapSplitter<T>::apply_row(&self, &[f32], &[f32], &mut [f32], u8)
+pub fn gainmap::LumaGainMapSplitter<T>::apply_row_weighted(&self, &[f32], &[f32], &mut [f32], u8, f32)
 pub fn gainmap::LumaGainMapSplitter<T>::config(&self) -> &gainmap::SplitConfig
 pub fn gainmap::LumaGainMapSplitter<T>::curve(&self) -> &T
 pub fn gainmap::LumaGainMapSplitter<T>::new(T, gainmap::SplitConfig) -> Self
@@ -256,8 +267,11 @@ pub const LUMA_BT2020: [f32; 3]
 pub const LUMA_BT709: [f32; 3]
 pub const LUMA_P3: [f32; 3]
 pub trait LumaToneMap [also: gainmap]
+pub fn LumaToneMap::hdr_headroom_linear(&self) -> f32
 pub fn LumaToneMap::map_luma(&self, f32) -> f32
 pub trait ToneMap
+pub fn ToneMap::expects_bt709_primaries(&self) -> bool
+pub fn ToneMap::input_peak_nits(&self) -> core::option::Option<f32>
 pub fn ToneMap::map_into(&self, &[f32], &mut [f32], u8)
 pub fn ToneMap::map_rgb(&self, [f32; 3]) -> [f32; 3]
 pub fn ToneMap::map_row(&self, &mut [f32], u8)
@@ -267,9 +281,9 @@ pub type Result<T> = core::result::Result<T, Error>
 ## trait impls (19 types)
 
 &T: gainmap::LumaToneMap
-Bt2408Tonemapper: ToneMap
-Bt2446B: ToneMap, gainmap::LumaToneMap
-Bt2446C: ToneMap, gainmap::LumaToneMap
+Bt2408Tonemapper: Clone, Debug, ToneMap
+Bt2446B: Clone, Debug, ToneMap, gainmap::LumaToneMap
+Bt2446C: Clone, Debug, ToneMap, gainmap::LumaToneMap
 CompiledFilmicSpline: Clone, Debug, ToneMap, gainmap::LumaToneMap
 EetfSpace: Clone, Copy, Debug, Default, Eq, PartialEq
 Error: Clone, Debug, Display, Eq, Error, PartialEq

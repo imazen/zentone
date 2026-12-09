@@ -28,13 +28,6 @@ use crate::math::{expf, log2f, sqrtf};
 // BT.2408 — PQ-domain Hermite EETF, YRGB and MaxRGB application spaces.
 // ============================================================================
 
-/// SMPTE ST.2084 PQ OETF coefficients (linear → PQ).
-const PQ_M1: f32 = 0.1593017578125;
-const PQ_M2: f32 = 78.84375;
-const PQ_C1: f32 = 0.8359375;
-const PQ_C2: f32 = 18.8515625;
-const PQ_C3: f32 = 18.6875;
-
 /// All BT.2408 spline coefficients pre-extracted from `Bt2408Tonemapper`.
 #[derive(Clone, Copy)]
 pub(crate) struct Bt2408Params {
@@ -52,17 +45,13 @@ pub(crate) struct Bt2408Params {
     pub normalizer: f32,
 }
 
+/// Apply the PQ-domain Hermite EETF + black-level lift in place on a slice of
+/// PQ code values `s` (`linear_to_pq(signal_nits / 10000)`), producing `e4`
+/// ready for `linear_srgb::default::pq_to_linear_slice`.
 #[archmage::magetypes(define(f32x8), v3, neon, wasm128, scalar)]
-pub(crate) fn bt2408_yrgb_tier(token: Token, row: &mut [[f32; 3]], p: &Bt2408Params) {
+fn bt2408_pq_eetf_tier(token: Token, pq: &mut [f32], p: &Bt2408Params) {
     let zero = f32x8::zero_t(token);
     let one = f32x8::splat_t(token, 1.0);
-    let pos_eps = f32x8::splat_t(token, f32::MIN_POSITIVE);
-    let inv_10000 = f32x8::splat_t(token, 1.0 / 10000.0);
-    let lr = f32x8::splat_t(token, p.luma[0]);
-    let lg = f32x8::splat_t(token, p.luma[1]);
-    let lb = f32x8::splat_t(token, p.luma[2]);
-    let cmax = f32x8::splat_t(token, p.content_max_nits);
-    let dmax = f32x8::splat_t(token, p.display_max_nits);
     let cmin_pq = f32x8::splat_t(token, p.content_min_pq);
     let inv_range = f32x8::splat_t(token, p.inv_content_range_pq);
     let range_pq = f32x8::splat_t(token, p.content_range_pq);
@@ -71,136 +60,13 @@ pub(crate) fn bt2408_yrgb_tier(token: Token, row: &mut [[f32; 3]], p: &Bt2408Par
     let ks = f32x8::splat_t(token, p.ks);
     let one_minus_ks = f32x8::splat_t(token, p.one_minus_ks);
     let inv_one_minus_ks = f32x8::splat_t(token, p.inv_one_minus_ks);
-    let normalizer = f32x8::splat_t(token, p.normalizer);
-    let pq_c1 = f32x8::splat_t(token, PQ_C1);
-    let pq_c2 = f32x8::splat_t(token, PQ_C2);
-    let pq_c3 = f32x8::splat_t(token, PQ_C3);
     let two = f32x8::splat_t(token, 2.0);
     let three = f32x8::splat_t(token, 3.0);
     let neg_two = f32x8::splat_t(token, -2.0);
-    let cutoff = f32x8::splat_t(token, 1e-6);
-    let ten_thousand = f32x8::splat_t(token, 10000.0);
 
-    let mut iter = row.chunks_exact_mut(8);
-    for chunk in &mut iter {
-        let mut ra = [0.0_f32; 8];
-        let mut ga = [0.0_f32; 8];
-        let mut ba = [0.0_f32; 8];
-        for (i, px) in chunk.iter().enumerate() {
-            ra[i] = px[0];
-            ga[i] = px[1];
-            ba[i] = px[2];
-        }
-        let r = f32x8::load_t(token, &ra);
-        let g = f32x8::load_t(token, &ga);
-        let b = f32x8::load_t(token, &ba);
-        let signal = lr * r + lg * g + lb * b;
-        let signal_nits = signal * cmax;
-
-        // PQ-encode (signal_nits / 10000), normalize to [0, 1].
-        let safe_in = signal_nits.max(zero) * inv_10000;
-        let xm1 = safe_in.pow_midp(PQ_M1);
-        let s = ((pq_c1 + pq_c2 * xm1) / (one + pq_c3 * xm1)).pow_midp(PQ_M2);
-        let normalized_pq = ((s - cmin_pq) * inv_range).min(one).max(zero);
-
-        // Hermite spline above KS, passthrough below.
-        let t_b = (normalized_pq - ks) * inv_one_minus_ks;
-        let t_b_2 = t_b * t_b;
-        let t_b_3 = t_b_2 * t_b;
-        let spline = (two * t_b_3 - three * t_b_2 + one) * ks
-            + (t_b_3 - two * t_b_2 + t_b) * one_minus_ks
-            + (neg_two * t_b_3 + three * t_b_2) * max_lum;
-        let in_knee = normalized_pq.simd_lt(ks);
-        let e2 = f32x8::blend(in_knee, normalized_pq, spline);
-
-        // Black-lift: e3 = min_lum * (1 - e2)^4 + e2.
-        let one_minus_e2 = one - e2;
-        let one_minus_e2_2 = one_minus_e2 * one_minus_e2;
-        let e3 = min_lum * (one_minus_e2_2 * one_minus_e2_2) + e2;
-
-        // PQ-decode to nits.
-        let e4 = (e3 * range_pq + cmin_pq).max(zero).min(one);
-        let ep = e4.pow_midp(1.0 / PQ_M2);
-        let num = (ep - pq_c1).max(zero);
-        let den = pq_c2 - pq_c3 * ep;
-        let d4 = (num / den).pow_midp(1.0 / PQ_M1) * ten_thousand;
-
-        // Convert to scale factor.
-        let new_lum = d4.min(dmax).max(zero);
-        let above = signal_nits.simd_gt(cutoff);
-        let safe_signal = signal_nits.max(pos_eps);
-        let scale_above = (new_lum / safe_signal) * normalizer;
-        let scale = f32x8::blend(above, scale_above, normalizer);
-
-        let pos = signal_nits.simd_gt(zero);
-        let nr = f32x8::blend(pos, r * scale, zero).to_array();
-        let ng = f32x8::blend(pos, g * scale, zero).to_array();
-        let nb = f32x8::blend(pos, b * scale, zero).to_array();
-        for (i, px) in chunk.iter_mut().enumerate() {
-            px[0] = nr[i];
-            px[1] = ng[i];
-            px[2] = nb[i];
-        }
-    }
-    for px in iter.into_remainder().iter_mut() {
-        let signal = p.luma[0] * px[0] + p.luma[1] * px[1] + p.luma[2] * px[2];
-        let signal_nits = signal * p.content_max_nits;
-        if signal_nits <= 0.0 {
-            *px = [0.0, 0.0, 0.0];
-            continue;
-        }
-        let scale = bt2408_make_luma_scale_scalar(signal_nits, p);
-        px[0] *= scale;
-        px[1] *= scale;
-        px[2] *= scale;
-    }
-}
-
-#[archmage::magetypes(define(f32x8), v3, neon, wasm128, scalar)]
-pub(crate) fn bt2408_maxrgb_tier(token: Token, row: &mut [[f32; 3]], p: &Bt2408Params) {
-    let zero = f32x8::zero_t(token);
-    let one = f32x8::splat_t(token, 1.0);
-    let pos_eps = f32x8::splat_t(token, f32::MIN_POSITIVE);
-    let inv_10000 = f32x8::splat_t(token, 1.0 / 10000.0);
-    let cmax = f32x8::splat_t(token, p.content_max_nits);
-    let dmax = f32x8::splat_t(token, p.display_max_nits);
-    let cmin_pq = f32x8::splat_t(token, p.content_min_pq);
-    let inv_range = f32x8::splat_t(token, p.inv_content_range_pq);
-    let range_pq = f32x8::splat_t(token, p.content_range_pq);
-    let min_lum = f32x8::splat_t(token, p.min_lum);
-    let max_lum = f32x8::splat_t(token, p.max_lum);
-    let ks = f32x8::splat_t(token, p.ks);
-    let one_minus_ks = f32x8::splat_t(token, p.one_minus_ks);
-    let inv_one_minus_ks = f32x8::splat_t(token, p.inv_one_minus_ks);
-    let normalizer = f32x8::splat_t(token, p.normalizer);
-    let pq_c1 = f32x8::splat_t(token, PQ_C1);
-    let pq_c2 = f32x8::splat_t(token, PQ_C2);
-    let pq_c3 = f32x8::splat_t(token, PQ_C3);
-    let two = f32x8::splat_t(token, 2.0);
-    let three = f32x8::splat_t(token, 3.0);
-    let neg_two = f32x8::splat_t(token, -2.0);
-    let cutoff = f32x8::splat_t(token, 1e-6);
-    let ten_thousand = f32x8::splat_t(token, 10000.0);
-
-    let mut iter = row.chunks_exact_mut(8);
-    for chunk in &mut iter {
-        let mut ra = [0.0_f32; 8];
-        let mut ga = [0.0_f32; 8];
-        let mut ba = [0.0_f32; 8];
-        for (i, px) in chunk.iter().enumerate() {
-            ra[i] = px[0];
-            ga[i] = px[1];
-            ba[i] = px[2];
-        }
-        let r = f32x8::load_t(token, &ra);
-        let g = f32x8::load_t(token, &ga);
-        let b = f32x8::load_t(token, &ba);
-        let signal = r.max(g).max(b);
-        let signal_nits = signal * cmax;
-
-        let safe_in = signal_nits.max(zero) * inv_10000;
-        let xm1 = safe_in.pow_midp(PQ_M1);
-        let s = ((pq_c1 + pq_c2 * xm1) / (one + pq_c3 * xm1)).pow_midp(PQ_M2);
+    let (chunks, remainder) = pq.as_chunks_mut::<8>();
+    for chunk in chunks {
+        let s = f32x8::load_t(token, chunk);
         let normalized_pq = ((s - cmin_pq) * inv_range).min(one).max(zero);
 
         let t_b = (normalized_pq - ks) * inv_one_minus_ks;
@@ -217,67 +83,86 @@ pub(crate) fn bt2408_maxrgb_tier(token: Token, row: &mut [[f32; 3]], p: &Bt2408P
         let e3 = min_lum * (one_minus_e2_2 * one_minus_e2_2) + e2;
 
         let e4 = (e3 * range_pq + cmin_pq).max(zero).min(one);
-        let ep = e4.pow_midp(1.0 / PQ_M2);
-        let num = (ep - pq_c1).max(zero);
-        let den = pq_c2 - pq_c3 * ep;
-        let d4 = (num / den).pow_midp(1.0 / PQ_M1) * ten_thousand;
-
-        let new_lum = d4.min(dmax).max(zero);
-        let above = signal_nits.simd_gt(cutoff);
-        let safe_signal = signal_nits.max(pos_eps);
-        let scale_above = (new_lum / safe_signal) * normalizer;
-        let scale = f32x8::blend(above, scale_above, normalizer);
-
-        let pos = signal_nits.simd_gt(zero);
-        let nr = f32x8::blend(pos, r * scale, zero).to_array();
-        let ng = f32x8::blend(pos, g * scale, zero).to_array();
-        let nb = f32x8::blend(pos, b * scale, zero).to_array();
-        for (i, px) in chunk.iter_mut().enumerate() {
-            px[0] = nr[i];
-            px[1] = ng[i];
-            px[2] = nb[i];
-        }
+        e4.store(chunk);
     }
-    for px in iter.into_remainder().iter_mut() {
-        let signal = px[0].max(px[1]).max(px[2]);
-        let signal_nits = signal * p.content_max_nits;
-        if signal_nits <= 0.0 {
-            *px = [0.0, 0.0, 0.0];
-            continue;
-        }
-        let scale = bt2408_make_luma_scale_scalar(signal_nits, p);
-        px[0] *= scale;
-        px[1] *= scale;
-        px[2] *= scale;
+    for s in remainder.iter_mut() {
+        let normalized_pq = ((*s - p.content_min_pq) * p.inv_content_range_pq).clamp(0.0, 1.0);
+        let e2 = if normalized_pq < p.ks {
+            normalized_pq
+        } else {
+            let t_b = (normalized_pq - p.ks) * p.inv_one_minus_ks;
+            let t_b_2 = t_b * t_b;
+            let t_b_3 = t_b_2 * t_b;
+            (2.0 * t_b_3 - 3.0 * t_b_2 + 1.0) * p.ks
+                + (t_b_3 - 2.0 * t_b_2 + t_b) * p.one_minus_ks
+                + (-2.0 * t_b_3 + 3.0 * t_b_2) * p.max_lum
+        };
+        let one_minus_e2 = 1.0 - e2;
+        let one_minus_e2_2 = one_minus_e2 * one_minus_e2;
+        let e3 = p.min_lum * (one_minus_e2_2 * one_minus_e2_2) + e2;
+        *s = (e3 * p.content_range_pq + p.content_min_pq).clamp(0.0, 1.0);
     }
 }
 
+/// Apply BT.2408 YRGB or MaxRGB tone mapping over a strip using `linear-srgb`'s
+/// rational-polynomial SIMD PQ OETF/EOTF (avoiding `pow_midp`'s ~470×
+/// cancellation amplification near peak PQ) plus the SIMD Hermite EETF stage.
 #[inline]
-fn bt2408_make_luma_scale_scalar(signal_nits: f32, p: &Bt2408Params) -> f32 {
-    let s = linear_srgb::default::linear_to_pq(signal_nits / 10000.0);
-    let normalized_pq = ((s - p.content_min_pq) * p.inv_content_range_pq).clamp(0.0, 1.0);
-    let e2 = if normalized_pq < p.ks {
-        normalized_pq
-    } else {
-        let t_b = (normalized_pq - p.ks) * p.inv_one_minus_ks;
-        let t_b_2 = t_b * t_b;
-        let t_b_3 = t_b_2 * t_b;
-        (2.0 * t_b_3 - 3.0 * t_b_2 + 1.0) * p.ks
-            + (t_b_3 - 2.0 * t_b_2 + t_b) * p.one_minus_ks
-            + (-2.0 * t_b_3 + 3.0 * t_b_2) * p.max_lum
-    };
-    let one_minus_e2 = 1.0 - e2;
-    let one_minus_e2_2 = one_minus_e2 * one_minus_e2;
-    let e3 = p.min_lum * (one_minus_e2_2 * one_minus_e2_2) + e2;
-    let e4 = e3 * p.content_range_pq + p.content_min_pq;
-    let d4 = linear_srgb::default::pq_to_linear(e4) * 10000.0;
-    let new_lum = d4.min(p.display_max_nits).max(0.0);
-    let min_luminance = 1e-6;
-    if signal_nits <= min_luminance {
-        p.normalizer
-    } else {
-        (new_lum / signal_nits) * p.normalizer
+fn bt2408_strip_impl<const MAX_RGB: bool>(row: &mut [[f32; 3]], p: &Bt2408Params) {
+    const CHUNK: usize = 256;
+    const INV_10000: f32 = 1.0 / 10000.0;
+    const CUTOFF: f32 = 1e-6;
+
+    let mut sig_buf = [0.0_f32; CHUNK];
+    let mut pq_buf = [0.0_f32; CHUNK];
+
+    for chunk in row.chunks_mut(CHUNK) {
+        let n = chunk.len();
+        for (i, px) in chunk.iter().enumerate() {
+            let signal = if MAX_RGB {
+                px[0].max(px[1]).max(px[2])
+            } else {
+                p.luma[0] * px[0] + p.luma[1] * px[1] + p.luma[2] * px[2]
+            };
+            let signal_nits = signal * p.content_max_nits;
+            sig_buf[i] = signal_nits;
+            pq_buf[i] = (signal_nits * INV_10000).max(0.0);
+        }
+
+        let pq_slice = &mut pq_buf[..n];
+        linear_srgb::default::linear_to_pq_slice(pq_slice);
+        archmage::incant!(
+            bt2408_pq_eetf_tier(pq_slice, p),
+            [v3, neon, wasm128, scalar]
+        );
+        linear_srgb::default::pq_to_linear_slice(pq_slice);
+
+        for (i, px) in chunk.iter_mut().enumerate() {
+            let signal_nits = sig_buf[i];
+            if signal_nits <= 0.0 {
+                *px = [0.0, 0.0, 0.0];
+                continue;
+            }
+            let d4 = pq_slice[i] * 10000.0;
+            let new_lum = d4.min(p.display_max_nits).max(0.0);
+            let scale = if signal_nits <= CUTOFF {
+                p.normalizer
+            } else {
+                (new_lum / signal_nits) * p.normalizer
+            };
+            px[0] *= scale;
+            px[1] *= scale;
+            px[2] *= scale;
+        }
     }
+}
+
+pub(crate) fn bt2408_yrgb_strip(row: &mut [[f32; 3]], p: &Bt2408Params) {
+    bt2408_strip_impl::<false>(row, p);
+}
+
+pub(crate) fn bt2408_maxrgb_strip(row: &mut [[f32; 3]], p: &Bt2408Params) {
+    bt2408_strip_impl::<true>(row, p);
 }
 
 // ============================================================================
@@ -295,6 +180,7 @@ const LB_2020: f32 = 0.0593;
 // ============================================================================
 
 #[archmage::magetypes(define(f32x8), v3, neon, wasm128, scalar)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn bt2446b_tier(
     token: Token,
     row: &mut [[f32; 3]],
@@ -302,7 +188,8 @@ pub(crate) fn bt2446b_tier(
     gain: f32,
     log_scale: f32,
     log_offset: f32,
-    ln_breakpoint: f32,
+    log_shift: f32,
+    ln_ref: f32,
 ) {
     let zero = f32x8::zero_t(token);
     let one = f32x8::splat_t(token, 1.0);
@@ -310,16 +197,15 @@ pub(crate) fn bt2446b_tier(
     let lg = f32x8::splat_t(token, LG_2020);
     let lb = f32x8::splat_t(token, LB_2020);
     let bp = f32x8::splat_t(token, breakpoint);
-    // ln(y / bp) = (log2(y) - log2(bp)) * ln 2. Dividing first overflowed to
-    // +Inf for y > bp * f32::MAX and made every channel NaN or 1.0
-    // (zentone#25/#26); the log-domain difference cannot overflow.
-    let log2_bp = f32x8::splat_t(token, ln_breakpoint / core::f32::consts::LN_2);
+    let log2_ref = f32x8::splat_t(token, ln_ref / core::f32::consts::LN_2);
     let gain_v = f32x8::splat_t(token, gain);
     let log_scale_v = f32x8::splat_t(token, log_scale);
     let log_offset_v = f32x8::splat_t(token, log_offset);
+    let log_shift_v = f32x8::splat_t(token, log_shift);
     let pos_eps = f32x8::splat_t(token, f32::MIN_POSITIVE);
     let fmax = f32x8::splat_t(token, f32::MAX);
     let ln2 = f32x8::splat_t(token, core::f32::consts::LN_2);
+    let has_log = log_scale > 0.0;
 
     let mut iter = row.chunks_exact_mut(8);
     for chunk in &mut iter {
@@ -334,14 +220,17 @@ pub(crate) fn bt2446b_tier(
         let r = f32x8::load_t(token, &ra);
         let g = f32x8::load_t(token, &ga);
         let b = f32x8::load_t(token, &ba);
-        // `min(fmax)`: three huge finite channels must not sum to +Inf
-        // (Inf / Inf = NaN in the ratio below).
         let y = (lr * r + lg * g + lb * b).min(fmax);
         let y_safe = y.max(pos_eps);
 
         let lo_branch = gain_v * y;
-        let ln_v = (y_safe.log2_midp() - log2_bp) * ln2;
-        let hi_branch = log_scale_v * ln_v + log_offset_v;
+        let hi_branch = if has_log {
+            let arg = (y + log_shift_v).max(pos_eps);
+            let ln_v = (arg.log2_midp() - log2_ref) * ln2;
+            log_scale_v * ln_v + log_offset_v
+        } else {
+            log_offset_v
+        };
         let below = y.simd_lt(bp);
         let y_sdr = f32x8::blend(below, lo_branch, hi_branch);
 
@@ -362,12 +251,7 @@ pub(crate) fn bt2446b_tier(
     }
     for px in iter.into_remainder().iter_mut() {
         *px = crate::bt2446b::bt2446b_scalar(
-            *px,
-            breakpoint,
-            gain,
-            log_scale,
-            log_offset,
-            ln_breakpoint,
+            *px, breakpoint, gain, log_scale, log_offset, log_shift, ln_ref,
         );
     }
 }
@@ -401,11 +285,9 @@ pub(crate) fn bt2446c_tier(
     let d_v = f32x8::splat_t(token, d);
     let do_crosstalk = a > 0.0;
 
-    let inv_a = if do_crosstalk {
-        -a / (1.0 - 3.0 * a)
-    } else {
-        0.0
-    };
+    let denom = 1.0 - 3.0 * a;
+    let do_inv_crosstalk = do_crosstalk && denom.abs() >= 1e-6;
+    let inv_a = if do_inv_crosstalk { -a / denom } else { 0.0 };
     let inv_d = 1.0 - 2.0 * inv_a;
     let inv_a_v = f32x8::splat_t(token, inv_a);
     let inv_d_v = f32x8::splat_t(token, inv_d);
@@ -420,7 +302,7 @@ pub(crate) fn bt2446c_tier(
     let inv_sdr = f32x8::splat_t(token, 1.0 / sdr_peak_nits);
     let nits_ceil = f32x8::splat_t(token, 10_000.0);
     let lo = f32x8::splat_t(token, 0.0);
-    let hi = f32x8::splat_t(token, 1.09);
+    let hi = f32x8::splat_t(token, crate::bt2446c::BT2446C_MAX_LINEAR);
     let pos_eps = f32x8::splat_t(token, f32::MIN_POSITIVE);
     let ln2 = f32x8::splat_t(token, core::f32::consts::LN_2);
 
@@ -464,7 +346,7 @@ pub(crate) fn bt2446c_tier(
         let sdr_g = cg_ * ratio;
         let sdr_b = cb_ * ratio;
 
-        let (or_nits, og_nits, ob_nits) = if do_crosstalk {
+        let (or_nits, og_nits, ob_nits) = if do_inv_crosstalk {
             (
                 inv_d_v * sdr_r + inv_a_v * sdr_g + inv_a_v * sdr_b,
                 inv_a_v * sdr_r + inv_d_v * sdr_g + inv_a_v * sdr_b,
@@ -518,7 +400,7 @@ pub(crate) fn bt2446c_tier(
         };
         let ratio = y_sdr / y;
         let sdr_nits = [ct[0] * ratio, ct[1] * ratio, ct[2] * ratio];
-        let sdr = if do_crosstalk {
+        let sdr = if do_inv_crosstalk {
             [
                 inv_d * sdr_nits[0] + inv_a * sdr_nits[1] + inv_a * sdr_nits[2],
                 inv_a * sdr_nits[0] + inv_d * sdr_nits[1] + inv_a * sdr_nits[2],
@@ -528,9 +410,9 @@ pub(crate) fn bt2446c_tier(
             sdr_nits
         };
         *px = [
-            (sdr[0] * inv_sdr_scalar).clamp(0.0, 1.09),
-            (sdr[1] * inv_sdr_scalar).clamp(0.0, 1.09),
-            (sdr[2] * inv_sdr_scalar).clamp(0.0, 1.09),
+            (sdr[0] * inv_sdr_scalar).clamp(0.0, crate::bt2446c::BT2446C_MAX_LINEAR),
+            (sdr[1] * inv_sdr_scalar).clamp(0.0, crate::bt2446c::BT2446C_MAX_LINEAR),
+            (sdr[2] * inv_sdr_scalar).clamp(0.0, crate::bt2446c::BT2446C_MAX_LINEAR),
         ];
     }
 }

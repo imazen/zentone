@@ -1661,7 +1661,12 @@ impl Aces2OutputTransform {
 }
 
 impl ToneMap for Aces2OutputTransform {
-    /// [`forward`](Self::forward): ACES2065-1 in, display-linear out.
+    /// [`forward`](Self::forward): scene-linear **ACES2065-1 (AP0)** in,
+    /// display-linear (limiting primaries) out.
+    ///
+    /// Because input primaries are AP0 rather than BT.2020/BT.709, convert to
+    /// AP0 before calling rather than passing directly to
+    /// [`crate::pipeline::tonemap_pq_row_simd`].
     #[inline]
     fn map_rgb(&self, rgb: [f32; 3]) -> [f32; 3] {
         self.forward(rgb)

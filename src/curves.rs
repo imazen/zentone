@@ -318,14 +318,16 @@ pub enum AgxLook {
 /// AgX tone mapping (Blender).
 ///
 /// Operates in a log2 domain with a polynomial contrast curve and an
-/// inset/outset matrix pair.
+/// inset/outset matrix pair, then applies the `2.2` display EOTF so the
+/// output is **display-linear** RGB in `[0, 1]` matching [`ToneMap`].
+/// Negative channels clamp to `0.0`.
 #[allow(clippy::excessive_precision)]
 pub fn agx_tonemap(rgb: [f32; 3], look: AgxLook) -> [f32; 3] {
     const AGX_MIN_EV: f32 = -12.47393;
     const AGX_MAX_EV: f32 = 4.026069;
     const RECIP_EV: f32 = 1.0 / (AGX_MAX_EV - AGX_MIN_EV);
 
-    let z = [rgb[0].abs(), rgb[1].abs(), rgb[2].abs()];
+    let z = [rgb[0].max(0.0), rgb[1].max(0.0), rgb[2].max(0.0)];
     // Inset matrix (Blender AgX, OCIO row-major — rows sum to 1.0).
     // Previous version was transposed, causing non-neutral gray output.
     let z0 = [
@@ -349,39 +351,31 @@ pub fn agx_tonemap(rgb: [f32; 3], look: AgxLook) -> [f32; 3] {
         agx_contrast(z2[2]),
     ];
     let z4 = agx_apply_look(z3, look);
-    // Outset matrix (analytical inverse of inset, rows sum to 1.0)
-    [
-        (1.19744107688770 * z4[0] - 0.144261512698001 * z4[1] - 0.0531795641897042 * z4[2])
-            .clamp(0.0, 1.0),
-        (-0.196474626321346 * z4[0] + 1.35409513146973 * z4[1] - 0.157620505148385 * z4[2])
-            .clamp(0.0, 1.0),
-        (-0.146557417106601 * z4[0] - 0.108284058788469 * z4[1] + 1.25484147589507 * z4[2])
-            .clamp(0.0, 1.0),
-    ]
+    // Outset matrix (analytical inverse of inset, rows sum to 1.0), followed by
+    // the 2.2 display EOTF to return display-linear light in [0, 1].
+    let out_r = (1.19744107688770 * z4[0] - 0.144261512698001 * z4[1] - 0.0531795641897042 * z4[2])
+        .clamp(0.0, 1.0);
+    let out_g = (-0.196474626321346 * z4[0] + 1.35409513146973 * z4[1] - 0.157620505148385 * z4[2])
+        .clamp(0.0, 1.0);
+    let out_b = (-0.146557417106601 * z4[0] - 0.108284058788469 * z4[1] + 1.25484147589507 * z4[2])
+        .clamp(0.0, 1.0);
+    [powf(out_r, 2.2), powf(out_g, 2.2), powf(out_b, 2.2)]
 }
 
 #[inline]
 fn agx_contrast(x: f32) -> f32 {
-    // Degree-7 polynomial fitted to the Blender AgX sigmoid.
-    // Coefficients from the Blender source, verified against gainforge.
-    // Raw polynomial: 0.002857 − 0.1718x + 4.361x² − 28.72x³
-    //                 + 92.06x⁴ − 126.7x⁵ + 78.01x⁶ − 17.86x⁷
-    //
-    // The raw polynomial has endpoint residuals: poly(0) = 0.002857,
-    // poly(1) = 0.982059. Blender's actual sigmoid maps 0→0, 1→1
-    // (it's a LUT). Normalize to fix the endpoints.
-    let x2 = x * x;
-    let x4 = x2 * x2;
-    let x6 = x4 * x2;
-    let w0 = 0.002857 - 0.1718 * x;
-    let w1 = 4.361 - 28.72 * x;
-    let w2 = 92.06 - 126.7 * x;
-    let w3 = 78.01 - 17.86 * x;
-    let raw = w0 + w1 * x2 + w2 * x4 + w3 * x6;
-    // Normalize: (raw - poly(0)) / (poly(1) - poly(0))
-    const P0: f32 = 0.002857;
-    const SCALE: f32 = 1.0 / (0.982059 - 0.002857); // 1 / 0.979202
-    (raw - P0) * SCALE
+    // Degree-7 polynomial fitted to the Blender AgX sigmoid, normalized to
+    // map 0→0, 1→1 and algebraically re-centered around `u = x - 0.5` so all
+    // partial terms stay < 0.8 (eliminating ~38x f32 cancellation noise near x=1).
+    let u = x - 0.5;
+    let u2 = u * u;
+    let u4 = u2 * u2;
+    let u6 = u4 * u2;
+    let w0 = 0.294_219_17 + 1.796_245_8 * u;
+    let w1 = 2.460_932_5 - 5.508_311_7 * u;
+    let w2 = -10.508_557 + 13.853_117 * u;
+    let w3 = 15.829_216 - 18.239_342 * u;
+    (w0 + w1 * u2 + w2 * u4 + w3 * u6).max(0.0)
 }
 
 fn agx_apply_look(rgb: [f32; 3], look: AgxLook) -> [f32; 3] {
@@ -438,12 +432,12 @@ pub fn bt2390_tonemap_ext(
     target_peak: f32,
     min_lum: Option<f32>,
 ) -> f32 {
+    let e1 = scene_linear.clamp(0.0, 1.0);
     if source_peak <= target_peak {
-        return scene_linear;
+        return e1;
     }
 
     let ks = (1.5 * target_peak / source_peak - 0.5).clamp(0.0, 1.0);
-    let e1 = scene_linear;
     let e2 = if e1 < ks {
         e1
     } else {
@@ -738,13 +732,19 @@ impl ToneMap for ToneMapCurve {
                 source_peak,
                 target_peak,
             } => {
-                // bt2390_tonemap expects input normalized to [0,1] where
-                // 1.0 = source_peak. Normalize scene-linear input here.
+                if source_peak <= target_peak || source_peak <= 0.0 {
+                    return [rgb[0].max(0.0), rgb[1].max(0.0), rgb[2].max(0.0)];
+                }
+                // `rgb` is in `[0, source_peak]`; normalize by `source_peak`,
+                // apply the Hermite EETF, and map into `[0, target_peak]`.
                 let inv = 1.0 / source_peak;
                 [
-                    bt2390_tonemap((rgb[0] * inv).min(1.0), source_peak, target_peak),
-                    bt2390_tonemap((rgb[1] * inv).min(1.0), source_peak, target_peak),
-                    bt2390_tonemap((rgb[2] * inv).min(1.0), source_peak, target_peak),
+                    bt2390_tonemap((rgb[0] * inv).clamp(0.0, 1.0), source_peak, target_peak)
+                        * source_peak,
+                    bt2390_tonemap((rgb[1] * inv).clamp(0.0, 1.0), source_peak, target_peak)
+                        * source_peak,
+                    bt2390_tonemap((rgb[2] * inv).clamp(0.0, 1.0), source_peak, target_peak)
+                        * source_peak,
                 ]
             }
             ToneMapCurve::Agx(look) => agx_tonemap(rgb, look),
@@ -835,6 +835,38 @@ impl ToneMap for ToneMapCurve {
     #[inline]
     fn map_strip_simd(&self, strip: &mut [[f32; 3]]) {
         self.map_row(strip.as_flattened_mut(), 3);
+    }
+
+    #[inline]
+    fn input_peak_nits(&self) -> Option<f32> {
+        match *self {
+            // `Bt2390 { source_peak, target_peak }` takes input in `[0, source_peak]`
+            // and outputs `[0, target_peak]`. When `source_peak > 1.0` (e.g. 4.0 for
+            // 4× SDR white), `1.0` is HDR Reference White (203 nits); when
+            // `source_peak <= 1.0`, inputs are already normalized to peak (leave PQ
+            // unscaled).
+            ToneMapCurve::Bt2390 { source_peak, .. } => {
+                if source_peak > 1.0 {
+                    Some(203.0)
+                } else {
+                    None
+                }
+            }
+            // All remaining `ToneMapCurve` variants are scene-referred with
+            // `1.0 = SDR diffuse white` (203 nits per ITU-R BT.2408).
+            _ => Some(203.0),
+        }
+    }
+
+    #[inline]
+    fn expects_bt709_primaries(&self) -> bool {
+        match *self {
+            ToneMapCurve::AcesAp1 | ToneMapCurve::Agx(_) => true,
+            ToneMapCurve::ExtendedReinhard { luma, .. }
+            | ToneMapCurve::ReinhardJodie { luma }
+            | ToneMapCurve::TunedReinhard { luma, .. } => luma == crate::LUMA_BT709,
+            _ => false,
+        }
     }
 }
 
@@ -1249,6 +1281,39 @@ mod tests {
             assert!(v.is_finite(), "bt2390 non-finite {v}");
             assert!((0.0..=0.5).contains(&v), "bt2390 out of [0, target]: {v}");
         }
+
+        // Issue #38: Peak maps to target_peak (no double division), and
+        // source_peak <= target_peak has exact scalar/SIMD parity.
+        let c4 = ToneMapCurve::Bt2390 {
+            source_peak: 4.0,
+            target_peak: 1.0,
+        };
+        let peak = c4.map_rgb([4.0, 4.0, 4.0]);
+        assert!(
+            (peak[0] - 1.0).abs() < 1e-5,
+            "peak should map to 1.0: {peak:?}"
+        );
+        assert_eq!(c4.map_rgb([-1.0, 0.0, -0.5]), [0.0, 0.0, 0.0]);
+
+        let passthrough = ToneMapCurve::Bt2390 {
+            source_peak: 500.0,
+            target_peak: 1000.0,
+        };
+        let s = passthrough.map_rgb([250.0, -5.0, 100.0]);
+        let mut row = [250.0_f32, -5.0, 100.0];
+        passthrough.map_row(&mut row, 3);
+        assert_eq!(s, [250.0, 0.0, 100.0]);
+        assert_eq!(row, s);
+
+        // Issue #39: AgX outputs display-linear light (~0.215 at 0.18 grey)
+        // and clamps negatives to 0 instead of folding via .abs().
+        let mid = agx_tonemap([0.18, 0.18, 0.18], AgxLook::Default);
+        assert!(
+            (mid[0] - 0.2145).abs() < 0.02,
+            "AgX 18% grey should be linear ~0.215, got {mid:?}"
+        );
+        let neg = agx_tonemap([-4.0, 0.0, 0.0], AgxLook::Default);
+        assert!(neg[0] < 1e-5, "AgX negative channel folded bright: {neg:?}");
     }
 
     #[test]

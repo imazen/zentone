@@ -19,17 +19,25 @@ const LB: f32 = 0.0593;
 
 /// Compute the HLG system gamma for a given display peak luminance.
 ///
-/// Formula from BT.2390-11 §6.2:
-/// ```text
-/// gamma = 1.2 + 0.42 * log10(Lw / 1000)
-/// ```
+/// Formula from ITU-R BT.2100-3 Table 5 Note 5f and Report ITU-R BT.2390-12 §6.2:
+/// - For `400 <= Lw <= 2000 cd/m²`: `gamma = 1.2 + 0.42 * log10(Lw / 1000)`
+/// - Outside `[400, 2000] cd/m²`: `gamma = 1.2 * 1.111^log2(Lw / 1000)`
 ///
-/// At `Lw = 1000` nits: gamma = 1.2 (the reference).
-/// At `Lw = 4000` nits: gamma ≈ 1.453.
-/// At `Lw = 400` nits: gamma ≈ 1.033.
+/// Non-positive or non-finite peaks return the 1000-nit reference gamma `1.2`.
+///
+/// At `Lw = 1000` nits: `gamma = 1.2` (the reference).
+/// At `Lw = 4000` nits: `gamma ≈ 1.481` (Note 5f).
+/// At `Lw = 400` nits: `gamma ≈ 1.033`.
 #[inline]
 pub fn hlg_system_gamma(display_peak_nits: f32) -> f32 {
-    1.2 + 0.42 * libm::log10f(display_peak_nits / 1000.0)
+    if !display_peak_nits.is_finite() || display_peak_nits <= 0.0 {
+        return 1.2;
+    }
+    if (400.0..=2000.0).contains(&display_peak_nits) {
+        1.2 + 0.42 * libm::log10f(display_peak_nits / 1000.0)
+    } else {
+        1.2 * powf(1.111, libm::log2f(display_peak_nits / 1000.0))
+    }
 }
 
 /// HLG OOTF: scene-linear RGB → display-linear RGB.
@@ -124,19 +132,55 @@ pub fn hlg_inverse_ootf_approx(rgb: [f32; 3], gamma: f32) -> [f32; 3] {
 
 /// Full HLG EOTF with display adaptation: HLG signal → display-linear.
 ///
-/// Composes: HLG inverse OETF (from `linear-srgb`) → OOTF → result.
+/// Composes: super-white clamp `[0, 1]` → HLG inverse OETF (from `linear-srgb`)
+/// → OOTF → result.
 ///
-/// `hlg_signal`: HLG-encoded value per channel in [0, 1].
+/// `hlg_signal`: HLG-encoded value per channel in `[0, 1]` (super-white values
+/// `> 1.0` clamp to `1.0`; negatives and `NaN` clamp to `0.0`).
 /// `display_peak_nits`: peak luminance of the target display.
 ///
-/// Returns display-linear RGB normalized to [0, 1] where 1.0 = display peak.
+/// Returns display-linear RGB normalized to `[0, 1]` where `1.0 = display peak`.
+/// For black-level lift / PLUGE sub-black support (BT.2100-3 Table 5 Note 5h),
+/// use [`hlg_to_display_with_black`].
 pub fn hlg_to_display(hlg_signal: [f32; 3], display_peak_nits: f32) -> [f32; 3] {
+    hlg_to_display_with_black(hlg_signal, display_peak_nits, 0.0)
+}
+
+/// Full HLG EOTF with ITU-R BT.2100-3 Table 5 Note 5h black-level lift `beta`
+/// and PLUGE sub-black handling.
+///
+/// Computes `beta = sqrt(3 * (L_B / L_W)^(1 / gamma))` and evaluates
+/// `F_D = OOTF[OETF^-1[max(0, (1 - beta) * min(E', 1) + beta)]]`, preserving
+/// PLUGE sub-black signals in `[-beta / (1 - beta), 0)` smoothly down to `0`
+/// while clamping super-whites at `1.0`.
+pub fn hlg_to_display_with_black(
+    hlg_signal: [f32; 3],
+    display_peak_nits: f32,
+    black_nits: f32,
+) -> [f32; 3] {
     let gamma = hlg_system_gamma(display_peak_nits);
-    // Step 1: HLG inverse OETF → scene-linear
+    let beta = if black_nits.is_finite()
+        && black_nits > 0.0
+        && display_peak_nits.is_finite()
+        && display_peak_nits > 0.0
+    {
+        let ratio = (black_nits / display_peak_nits).clamp(0.0, 1.0);
+        libm::sqrtf(3.0 * powf(ratio, 1.0 / gamma)).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let lift = |e: f32| {
+        if e.is_nan() {
+            0.0
+        } else {
+            ((1.0 - beta) * e.min(1.0) + beta).max(0.0)
+        }
+    };
+    // Step 1: Note 5h lift + HLG inverse OETF → scene-linear
     let scene = [
-        linear_srgb::default::hlg_to_linear(hlg_signal[0]),
-        linear_srgb::default::hlg_to_linear(hlg_signal[1]),
-        linear_srgb::default::hlg_to_linear(hlg_signal[2]),
+        linear_srgb::default::hlg_to_linear(lift(hlg_signal[0])),
+        linear_srgb::default::hlg_to_linear(lift(hlg_signal[1])),
+        linear_srgb::default::hlg_to_linear(lift(hlg_signal[2])),
     ];
     // Step 2: OOTF → display-linear
     hlg_ootf(scene, gamma)
@@ -231,8 +275,35 @@ mod tests {
     #[test]
     fn system_gamma_4000_nits() {
         let g = hlg_system_gamma(4000.0);
-        // 1.2 + 0.42 * log10(4) = 1.2 + 0.42 * 0.602 = 1.453
-        assert!((g - 1.453).abs() < 0.01, "4000 nits gamma ≈ 1.453, got {g}");
+        // BT.2100-3 Table 5 Note 5f outside [400, 2000]: 1.2 * 1.111^log2(4) = 1.481185
+        assert!(
+            (g - 1.481_185).abs() < 1e-4,
+            "4000 nits Note 5f gamma ≈ 1.481185, got {g}"
+        );
+        // 10000 nits -> 1.702316, 100 nits -> 0.845907, 1 nit -> > 0, invalid -> 1.2
+        assert!((hlg_system_gamma(10_000.0) - 1.702_316).abs() < 1e-3);
+        assert!((hlg_system_gamma(100.0) - 0.845_907).abs() < 1e-3);
+        assert!(hlg_system_gamma(1.0) > 0.0);
+        assert_eq!(hlg_system_gamma(0.0), 1.2);
+        assert_eq!(hlg_system_gamma(-5.0), 1.2);
+        assert_eq!(hlg_system_gamma(f32::NAN), 1.2);
+
+        // Issue #36: super-white clamping and Note 5h PLUGE sub-black lift.
+        let sw = hlg_to_display([1.09, 1.09, 1.09], 1000.0);
+        assert!(
+            sw.iter().all(|&c| (0.0..=1.0).contains(&c)),
+            "super-white leaked: {sw:?}"
+        );
+        let huge = hlg_to_display([20.0, 20.0, 20.0], 1000.0);
+        assert!(
+            huge.iter()
+                .all(|&c| c.is_finite() && (0.0..=1.0).contains(&c))
+        );
+        let pluge = hlg_to_display_with_black([-0.01, -0.01, -0.01], 1000.0, 0.05);
+        assert!(
+            pluge[0] > 0.0 && pluge[0] < 1e-4,
+            "PLUGE sub-black should decode smoothly above 0, got {pluge:?}"
+        );
     }
 
     #[test]

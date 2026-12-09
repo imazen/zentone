@@ -16,7 +16,6 @@
 //!
 //! Lightly tested. API may change.
 
-use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::error::{Error, Result};
@@ -43,16 +42,17 @@ pub struct StreamingTonemapConfig {
     pub shadow_lift: f32,
     /// Highlight desaturation threshold (fraction of white point, default: 0.5).
     pub desat_threshold: f32,
-    /// How much of the key adaptation is local vs global (0.0 = fully
-    /// global, 1.0 = fully local). Default: 0.3.
+    /// How much of the key adaptation is local vs causal running-global
+    /// (`0.0` = causal running-global over all rows pushed so far including
+    /// lookahead, `1.0` = fully local). Default: `0.3`.
     ///
-    /// At 0.0, this is a global Reinhard-like tonemapper — the entire
-    /// image's geometric-mean key is used, preserving gradients but
-    /// losing local shadow/highlight detail. At 1.0, each grid cell
-    /// adapts independently, maximizing local contrast but flattening
-    /// smooth gradients.
+    /// Note that because [`StreamingTonemapper`] is single-pass streaming, the
+    /// global key at row `y` reflects rows `0 .. min(height, y + lookahead_rows / 2)`
+    /// rather than future unseen rows. For strict full-frame global adaptation
+    /// on non-streaming images, use a two-pass tonemapper or set
+    /// `lookahead_rows >= height`.
     ///
-    /// 0.3 is a reasonable default for photographic content.
+    /// `0.3` is a reasonable default for photographic content.
     pub locality: f32,
 }
 
@@ -173,12 +173,18 @@ impl AdaptationGrid {
         let width = image_width.div_ceil(cell_size);
         let height = image_height.div_ceil(cell_size);
         let num_cells = width.checked_mul(height)? as usize;
+        let mut stats = Vec::new();
+        stats.try_reserve_exact(num_cells).ok()?;
+        stats.resize(num_cells, CellStats::default());
+        let mut params = Vec::new();
+        params.try_reserve_exact(num_cells).ok()?;
+        params.resize(num_cells, LocalParams::default());
         Some(Self {
             width,
             height,
             cell_size,
-            stats: vec![CellStats::default(); num_cells],
-            params: vec![LocalParams::default(); num_cells],
+            stats,
+            params,
             global_stats: CellStats::default(),
             rows_processed: 0,
         })
@@ -217,7 +223,48 @@ impl AdaptationGrid {
         self.rows_processed = self.rows_processed.max(cell_y + 1);
     }
 
-    fn sample(&self, x: f32, y: f32) -> LocalParams {
+    #[inline]
+    fn cell_param_smoothed(
+        &self,
+        cx: u32,
+        cy: u32,
+        max_y: u32,
+        global: LocalParams,
+    ) -> LocalParams {
+        if self.rows_processed == 0 {
+            let idx = (cy * self.width + cx) as usize;
+            return self.stats[idx].compute_params(global.key, global.white);
+        }
+        if self.width < 3 || max_y == 0 {
+            return self.params[(cy * self.width + cx) as usize];
+        }
+        // Consistent 3×3 neighborhood smoothing over finalized cells so
+        // steady-state `pull_row` and post-`finish()` rows match seamlessly.
+        let y_start = cy.saturating_sub(1);
+        let y_end = (cy + 1).min(max_y);
+        let x_start = cx.saturating_sub(1);
+        let x_end = (cx + 1).min(self.width - 1);
+        let mut sum_key = 0.0_f32;
+        let mut sum_white = 0.0_f32;
+        let mut sum_black = 0.0_f32;
+        let mut count = 0.0_f32;
+        for ny in y_start..=y_end {
+            for nx in x_start..=x_end {
+                let p = &self.params[(ny * self.width + nx) as usize];
+                sum_key += p.key;
+                sum_white += p.white;
+                sum_black += p.black;
+                count += 1.0;
+            }
+        }
+        LocalParams {
+            key: sum_key / count,
+            white: sum_white / count,
+            black: sum_black / count,
+        }
+    }
+
+    fn sample(&self, x: f32, y: f32, global: LocalParams) -> LocalParams {
         let gx = x / self.cell_size as f32;
         let gy = y / self.cell_size as f32;
         let gx_floor = floorf(gx);
@@ -228,17 +275,18 @@ impl AdaptationGrid {
         let x1 = (x0 + 1).min(self.width.saturating_sub(1));
         let y1 = (y0 + 1).min(self.height.saturating_sub(1));
 
-        // Clamp y1 to rows that have actually been finalized
-        let y1 = y1.min(self.rows_processed.saturating_sub(1));
+        // Clamp y1 to rows that have actually been finalized (or 0 before first cell finalizes).
+        let max_y = self.rows_processed.saturating_sub(1);
+        let y1 = y1.min(max_y);
         let y0 = y0.min(y1);
 
         let fx = gx - gx_floor;
         let fy = gy - gy_floor;
 
-        let p00 = &self.params[(y0 * self.width + x0) as usize];
-        let p10 = &self.params[(y0 * self.width + x1) as usize];
-        let p01 = &self.params[(y1 * self.width + x0) as usize];
-        let p11 = &self.params[(y1 * self.width + x1) as usize];
+        let p00 = self.cell_param_smoothed(x0, y0, max_y, global);
+        let p10 = self.cell_param_smoothed(x1, y0, max_y, global);
+        let p01 = self.cell_param_smoothed(x0, y1, max_y, global);
+        let p11 = self.cell_param_smoothed(x1, y1, max_y, global);
 
         LocalParams {
             key: bilinear(p00.key, p10.key, p01.key, p11.key, fx, fy),
@@ -249,45 +297,6 @@ impl AdaptationGrid {
 
     fn global_params(&self) -> LocalParams {
         self.global_stats.compute_params(0.18, 4.0)
-    }
-
-    fn blur_params(&mut self, radius: u32) {
-        if radius == 0 || self.width < 3 || self.height < 3 {
-            return;
-        }
-        let mut blurred = vec![LocalParams::default(); self.params.len()];
-        for y in 0..self.height {
-            for x in 0..self.width {
-                let mut sum_key = 0.0_f32;
-                let mut sum_white = 0.0_f32;
-                let mut sum_black = 0.0_f32;
-                let mut count = 0.0_f32;
-
-                let y_start = y.saturating_sub(radius);
-                let y_end = (y + radius + 1).min(self.height);
-                let x_start = x.saturating_sub(radius);
-                let x_end = (x + radius + 1).min(self.width);
-
-                for ny in y_start..y_end {
-                    for nx in x_start..x_end {
-                        let idx = (ny * self.width + nx) as usize;
-                        let p = &self.params[idx];
-                        sum_key += p.key;
-                        sum_white += p.white;
-                        sum_black += p.black;
-                        count += 1.0;
-                    }
-                }
-
-                let idx = (y * self.width + x) as usize;
-                blurred[idx] = LocalParams {
-                    key: sum_key / count,
-                    white: sum_white / count,
-                    black: sum_black / count,
-                };
-            }
-        }
-        self.params = blurred;
     }
 }
 
@@ -380,6 +389,11 @@ impl StreamingTonemapper {
             .ok_or(Error::InvalidConfig(
                 "width * channels * lookahead_rows overflows usize",
             ))?;
+        let mut row_buffer = Vec::new();
+        row_buffer
+            .try_reserve_exact(buffer_elements)
+            .map_err(|_| Error::InvalidConfig("failed to allocate streaming row buffer"))?;
+        row_buffer.resize(buffer_elements, 0.0_f32);
         Ok(Self {
             config,
             width,
@@ -387,7 +401,7 @@ impl StreamingTonemapper {
             channels,
             row_stride,
             grid,
-            row_buffer: vec![0.0_f32; buffer_elements],
+            row_buffer,
             buffer_start_row: 0,
             buffer_count: 0,
             next_output_row: 0,
@@ -461,7 +475,6 @@ impl StreamingTonemapper {
         for y in 0..=last_cell_y {
             self.grid.finalize_row(y);
         }
-        self.grid.blur_params(1);
     }
 
     /// Number of rows ready for immediate pull.
@@ -526,7 +539,7 @@ impl StreamingTonemapper {
             .zip(out.chunks_exact_mut(CN))
             .enumerate()
         {
-            let local = self.grid.sample(x as f32, y as f32);
+            let local = self.grid.sample(x as f32, y as f32, global);
             let loc = self.config.locality;
             let glb = 1.0 - loc;
             let params = LocalParams {
@@ -926,6 +939,42 @@ mod tests {
             last_row[0] > 0.1,
             "normal row poisoned by overflow pixel: {}",
             last_row[0]
+        );
+
+        // No hard horizontal step seam at height - lookahead_rows / 2 on high-contrast frames.
+        let cfg = StreamingTonemapConfig {
+            cell_size: 8,
+            lookahead_rows: 16,
+            ..StreamingTonemapConfig::default()
+        };
+        let mut sm = StreamingTonemapper::new(64, 64, 3, cfg).unwrap();
+        let mut rows_out = alloc::vec::Vec::new();
+        let mut out_row = alloc::vec![0.0_f32; sm.row_stride()];
+        for y in 0..64u32 {
+            let mut row = alloc::vec![0.0_f32; sm.row_stride()];
+            for x in 0..64usize {
+                let v = if x < 32 { 0.05 } else { 4.0 };
+                row[x * 3] = v;
+                row[x * 3 + 1] = v;
+                row[x * 3 + 2] = v;
+            }
+            let _ = y;
+            sm.push_row(&row).unwrap();
+            while let Some(idx) = sm.pull_row(&mut out_row).unwrap() {
+                rows_out.push((idx, out_row[0], out_row[48 * 3]));
+            }
+        }
+        sm.finish();
+        while let Some(idx) = sm.pull_row(&mut out_row).unwrap() {
+            rows_out.push((idx, out_row[0], out_row[48 * 3]));
+        }
+        assert_eq!(rows_out.len(), 64);
+        // Row 55 (steady-state) vs Row 56 (first flushed row) must agree smoothly.
+        let (_, l55, r55) = rows_out[55];
+        let (_, l56, r56) = rows_out[56];
+        assert!(
+            (l56 - l55).abs() < 0.01 && (r56 - r55).abs() < 0.01,
+            "seam at row 55->56: left {l55}->{l56}, right {r55}->{r56}"
         );
     }
 }

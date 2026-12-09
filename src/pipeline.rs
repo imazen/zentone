@@ -106,9 +106,11 @@ fn chunked_in_out<I, O>(
 /// Tonemap a PQ-encoded BT.2020 RGB strip to linear sRGB f32 (SIMD).
 ///
 /// Pipeline:
-/// PQ EOTF (via `linear-srgb`) → `tm.map_strip_simd` → BT.2020→BT.709 matrix
-/// → hue-preserving soft clip applied unconditionally (identity on in-gamut
-/// pixels, so the in-gamut majority sees no behavioral change).
+/// PQ EOTF (via `linear-srgb`, `1.0 = 10 000 nits`) → rescale to
+/// `tm.input_peak_nits()` (when reported) → `tm.map_strip_simd` and
+/// BT.2020→BT.709 matrix (matrix runs before the curve when
+/// [`ToneMap::expects_bt709_primaries`] is `true`) → hue-preserving soft clip
+/// applied unconditionally (identity on in-gamut pixels).
 ///
 /// `pq_row` and `out` must have equal length. The strip is processed in
 /// chunks of `scratch.chunk_size()` pixels, capping working-set memory
@@ -131,14 +133,13 @@ pub fn tonemap_pq_row_simd(
     out: &mut [[f32; 3]],
     tm: &dyn ToneMap,
 ) {
+    let scale = pq_input_scale(tm);
     chunked_in_out(scratch, pq_row, out, |_, in_chunk, out_chunk| {
         // Stage 1: PQ EOTF — operates on the destination as a flat buffer.
         out_chunk.copy_from_slice(in_chunk);
         linear_srgb::default::pq_to_linear_slice(out_chunk.as_flattened_mut());
-        // Stage 2: tone curve.
-        tm.map_strip_simd(out_chunk);
-        // Stage 3: gamut convert + soft-clip OOG pixels.
-        apply_matrix_and_soft_clip(out_chunk);
+        // Stages 2–3: rescale, tone curve, gamut convert, and soft-clip.
+        apply_curve_and_gamut(out_chunk, tm, scale);
     });
 }
 
@@ -152,20 +153,18 @@ pub fn tonemap_pq_rgba_row_simd(
     out: &mut [[f32; 4]],
     tm: &dyn ToneMap,
 ) {
+    let scale = pq_input_scale(tm);
     chunked_in_out(scratch, pq_row, out, |scratch, in_chunk, out_chunk| {
         // Stage 1: copy through PQ EOTF using the alpha-preserving slice form.
         out_chunk.copy_from_slice(in_chunk);
         linear_srgb::default::pq_to_linear_rgba_slice(out_chunk.as_flattened_mut());
 
-        // Stage 2: tone-map RGB only — gather/scatter through reusable scratch.
+        // Stages 2–3: tone-map RGB only — gather/scatter through reusable scratch.
         let rgb = scratch.linear_rgb(in_chunk.len());
         for (dst, src) in rgb.iter_mut().zip(out_chunk.iter()) {
             *dst = [src[0], src[1], src[2]];
         }
-        tm.map_strip_simd(rgb);
-
-        // Stage 3: gamut convert + soft clip on the RGB scratch.
-        apply_matrix_and_soft_clip(rgb);
+        apply_curve_and_gamut(rgb, tm, scale);
 
         // Scatter back, preserving alpha.
         for (dst, mapped) in out_chunk.iter_mut().zip(rgb.iter()) {
@@ -180,8 +179,10 @@ pub fn tonemap_pq_rgba_row_simd(
 ///
 /// Pipeline:
 /// HLG EOTF → spec-correct `hlg_ootf_row_simd` (computed for the system gamma
-/// of `display_peak_nits`) → `tm.map_strip_simd` → BT.2020→BT.709 →
-/// soft-clip OOG.
+/// of `display_peak_nits`, `1.0 = display_peak_nits`) → rescale to
+/// `tm.input_peak_nits()` (when reported) → `tm.map_strip_simd` and
+/// BT.2020→BT.709 matrix (matrix runs before the curve when
+/// [`ToneMap::expects_bt709_primaries`] is `true`) → soft-clip OOG.
 ///
 /// `display_peak_nits` is the target display peak; system gamma is derived via
 /// [`crate::hlg::hlg_system_gamma`]. The OOTF formula is the spec-correct
@@ -195,6 +196,7 @@ pub fn tonemap_hlg_row_simd(
     display_peak_nits: f32,
 ) {
     let gamma = crate::hlg::hlg_system_gamma(display_peak_nits);
+    let scale = hlg_input_scale(tm, display_peak_nits);
     chunked_in_out(scratch, hlg_row, out, |_, in_chunk, out_chunk| {
         // Stage 1: HLG EOTF (scene-linear).
         out_chunk.copy_from_slice(in_chunk);
@@ -202,10 +204,8 @@ pub fn tonemap_hlg_row_simd(
         // Stage 2: HLG OOTF (display-linear) with spec-correct chromaticity-
         // preserving formula.
         crate::hlg::hlg_ootf_row_simd(out_chunk, gamma);
-        // Stage 3: tone curve.
-        tm.map_strip_simd(out_chunk);
-        // Stage 4: gamut convert + soft-clip OOG.
-        apply_matrix_and_soft_clip(out_chunk);
+        // Stages 3–4: rescale, tone curve, gamut convert, and soft-clip.
+        apply_curve_and_gamut(out_chunk, tm, scale);
     });
 }
 
@@ -221,6 +221,7 @@ pub fn tonemap_hlg_rgba_row_simd(
     display_peak_nits: f32,
 ) {
     let gamma = crate::hlg::hlg_system_gamma(display_peak_nits);
+    let scale = hlg_input_scale(tm, display_peak_nits);
     chunked_in_out(scratch, hlg_row, out, |scratch, in_chunk, out_chunk| {
         out_chunk.copy_from_slice(in_chunk);
         linear_srgb::default::hlg_to_linear_rgba_slice(out_chunk.as_flattened_mut());
@@ -230,8 +231,7 @@ pub fn tonemap_hlg_rgba_row_simd(
             *dst = [src[0], src[1], src[2]];
         }
         crate::hlg::hlg_ootf_row_simd(rgb, gamma);
-        tm.map_strip_simd(rgb);
-        apply_matrix_and_soft_clip(rgb);
+        apply_curve_and_gamut(rgb, tm, scale);
 
         for (dst, mapped) in out_chunk.iter_mut().zip(rgb.iter()) {
             dst[0] = mapped[0];
@@ -254,13 +254,13 @@ pub fn tonemap_pq_to_srgb8_row_simd(
     out: &mut [[u8; 3]],
     tm: &dyn ToneMap,
 ) {
+    let scale = pq_input_scale(tm);
     chunked_in_out(scratch, pq_row, out, |scratch, in_chunk, out_chunk| {
         // Stage 1: PQ EOTF on a reusable f32 scratch.
         let linear = scratch.linear_rgb(in_chunk.len());
         linear.copy_from_slice(in_chunk);
         linear_srgb::default::pq_to_linear_slice(linear.as_flattened_mut());
-        tm.map_strip_simd(linear);
-        apply_matrix_and_soft_clip(linear);
+        apply_curve_and_gamut(linear, tm, scale);
         // Stage 2: OETF + u8 quantize. Soft clip leaves every channel in [0, 1].
         linear_srgb::default::linear_to_srgb_u8_slice(
             linear.as_flattened(),
@@ -280,6 +280,7 @@ pub fn tonemap_pq_to_srgb8_rgba_row_simd(
     out: &mut [[u8; 4]],
     tm: &dyn ToneMap,
 ) {
+    let scale = pq_input_scale(tm);
     chunked_in_out(scratch, pq_row, out, |scratch, in_chunk, out_chunk| {
         // Hold both scratch buffers simultaneously: linear-RGB f32 for the
         // tone-map stages, u8 staging for the OETF output. Alpha stays on the
@@ -294,8 +295,7 @@ pub fn tonemap_pq_to_srgb8_rgba_row_simd(
         }
         linear_srgb::default::pq_to_linear_slice(rgb.as_flattened_mut());
 
-        tm.map_strip_simd(rgb);
-        apply_matrix_and_soft_clip(rgb);
+        apply_curve_and_gamut(rgb, tm, scale);
 
         // Bulk OETF on RGB into the u8 staging buffer, then scatter+alpha.
         linear_srgb::default::linear_to_srgb_u8_slice(
@@ -314,15 +314,53 @@ pub fn tonemap_pq_to_srgb8_rgba_row_simd(
     });
 }
 
-/// Apply BT.2020 → BT.709 matrix to a strip and soft-clip out-of-gamut pixels.
+/// Scale factor converting PQ-decoded linear light (`1.0 = 10 000 nits`) to the
+/// tonemapper's expected input domain (`1.0 = tm.input_peak_nits()`).
+#[inline]
+fn pq_input_scale(tm: &dyn ToneMap) -> f32 {
+    match tm.input_peak_nits() {
+        Some(peak) if peak.is_finite() && peak > 0.0 => 10_000.0 / peak,
+        _ => 1.0,
+    }
+}
+
+/// Scale factor converting HLG display-linear light (`1.0 = display_peak_nits`)
+/// to the tonemapper's expected input domain (`1.0 = tm.input_peak_nits()`).
+#[inline]
+fn hlg_input_scale(tm: &dyn ToneMap, display_peak_nits: f32) -> f32 {
+    if !display_peak_nits.is_finite() || display_peak_nits <= 0.0 {
+        return 1.0;
+    }
+    match tm.input_peak_nits() {
+        Some(peak) if peak.is_finite() && peak > 0.0 => display_peak_nits / peak,
+        _ => 1.0,
+    }
+}
+
+/// Rescale linear BT.2020 strip into the tonemapper's unit system, run
+/// `tm.map_strip_simd` and `BT2020_TO_BT709` in the curve's expected primary
+/// order, and soft-clip out-of-gamut BT.709 pixels.
 ///
 /// `soft_clip_row_simd` is identity-equivalent on in-gamut pixels (verified by
 /// the dense `[0, 1]^3` sweep in `tests/gamut_hardening.rs`), so applying it
 /// unconditionally avoids the per-call mask buffer + gather/scatter dance and
 /// keeps the kernel branch-free on the hot path.
-fn apply_matrix_and_soft_clip(strip: &mut [[f32; 3]]) {
-    apply_matrix_row_simd(&BT2020_TO_BT709, strip);
-    soft_clip_row_simd(strip);
+#[inline]
+fn apply_curve_and_gamut(strip: &mut [[f32; 3]], tm: &dyn ToneMap, input_scale: f32) {
+    if (input_scale - 1.0).abs() > 1e-6 {
+        for v in strip.as_flattened_mut() {
+            *v *= input_scale;
+        }
+    }
+    if tm.expects_bt709_primaries() {
+        apply_matrix_row_simd(&BT2020_TO_BT709, strip);
+        tm.map_strip_simd(strip);
+        soft_clip_row_simd(strip);
+    } else {
+        tm.map_strip_simd(strip);
+        apply_matrix_row_simd(&BT2020_TO_BT709, strip);
+        soft_clip_row_simd(strip);
+    }
 }
 
 #[cfg(test)]
@@ -404,6 +442,101 @@ mod tests {
         let pq: [[f32; 3]; 0] = [];
         let mut out: [[f32; 3]; 0] = [];
         tonemap_pq_row_simd(&mut scratch, &pq, &mut out, &tm);
+    }
+
+    #[test]
+    fn pq_to_srgb8_bt2408_1000_to_203_matches_physical_nits() {
+        // zentone#31: PQ-decoded linear light (`1.0 = 10 000 nits`) must be
+        // rescaled to `tm.input_peak_nits()` (`1.0 = 1000 nits`) before
+        // `Bt2408Tonemapper::new(1000.0, 203.0)`, otherwise 1000-nit HDR peak
+        // is treated as 100 nits (severe ~10× underexposure).
+        let tm = Bt2408Tonemapper::new(1000.0, 203.0);
+        let mut scratch = TonemapScratch::new();
+        let pq_203 = linear_srgb::default::linear_to_pq(203.0 / 10_000.0);
+        let pq_1000 = linear_srgb::default::linear_to_pq(1000.0 / 10_000.0);
+        let pq = [[pq_203; 3], [pq_1000; 3]];
+        let mut out = [[0u8; 3]; 2];
+        tonemap_pq_to_srgb8_row_simd(&mut scratch, &pq, &mut out, &tm);
+        // 203 nits (SDR reference white) should land near sRGB ~229 (not ~106).
+        assert!(
+            (220..=238).contains(&out[0][0]),
+            "203 nits in 1000->203 BT.2408 should map near ~229, got {}",
+            out[0][0]
+        );
+        // 1000 nits (content peak) should land at sRGB 255 (display peak).
+        assert!(
+            out[1][0] >= 253,
+            "1000 nits content peak should map to display peak (~255), got {}",
+            out[1][0]
+        );
+    }
+
+    #[test]
+    fn hlg_pipeline_rescales_display_peak_to_curve_domain() {
+        // zentone#40: HLG at 1000-nit display peak fed to a 4000->1000 BT.2408
+        // curve must scale `1000 / 4000 = 0.25` (so 1000-nit HLG peak stays
+        // well below 4000-nit content peak), and scene-referred AgX must get
+        // `1000 / 203 ≈ 4.93` at peak (`~1.0` at 75% HLG reference white).
+        let tm_bt2408 = Bt2408Tonemapper::new(4000.0, 1000.0);
+        let mut scratch = TonemapScratch::new();
+        let hlg = [[0.75_f32; 3], [1.0_f32; 3]];
+        let mut out = [[0.0_f32; 3]; 2];
+        tonemap_hlg_row_simd(&mut scratch, &hlg, &mut out, &tm_bt2408, 1000.0);
+        // 75% HLG on a 1000-nit display is ~203 nits -> ~0.203 of 1000-nit output
+        // (well below 1.0, and well above 0.05).
+        assert!(
+            (0.15..=0.30).contains(&out[0][0]),
+            "75% HLG (~203 nits) in 4000->1000 BT.2408 got {}",
+            out[0][0]
+        );
+        // 100% HLG = 1000 nits -> in 4000->1000 BT.2408, 1000 nits is below
+        // content peak (4000 nits), so output < 0.90 (not pegged at 1.0!).
+        assert!(
+            out[1][0] > 0.55 && out[1][0] < 0.90,
+            "100% HLG (1000 nits) in 4000->1000 BT.2408 got {}",
+            out[1][0]
+        );
+
+        // AgX expects BT.709 primaries (`expects_bt709_primaries() == true`)
+        // and `1.0 = 203 nits`.
+        let agx = crate::ToneMapCurve::Agx(crate::AgxLook::Default);
+        assert!(agx.expects_bt709_primaries());
+        let mut out_agx = [[0.0_f32; 3]; 2];
+        tonemap_hlg_row_simd(&mut scratch, &hlg, &mut out_agx, &agx, 1000.0);
+        assert!(
+            (0.45..=0.80).contains(&out_agx[0][0]),
+            "75% HLG (~203 nits = 1.0 diffuse white) through AgX got {}",
+            out_agx[0][0]
+        );
+    }
+
+    #[test]
+    fn bt709_curve_converts_primaries_before_tonemap() {
+        // zentone#40: `ToneMapCurve::AcesAp1` hardcodes sRGB/BT.709 -> AP1
+        // matrices; feeding BT.2020 red through `tonemap_pq_row_simd` must
+        // apply `BT2020_TO_BT709` BEFORE `AcesAp1`, matching manual
+        // `BT2020 -> BT709 -> AcesAp1 -> soft_clip`.
+        let tm = crate::ToneMapCurve::AcesAp1;
+        assert!(tm.expects_bt709_primaries());
+        let pq_203 = linear_srgb::default::linear_to_pq(203.0 / 10_000.0);
+        let src = [[pq_203, 0.0, 0.0]];
+        let mut out = [[0.0_f32; 3]];
+        let mut scratch = TonemapScratch::new();
+        tonemap_pq_row_simd(&mut scratch, &src, &mut out, &tm);
+
+        let lin = linear_srgb::default::pq_to_linear(pq_203) * (10_000.0 / 203.0);
+        let expected = crate::gamut::soft_clip(tm.map_rgb(crate::gamut::apply_matrix(
+            &BT2020_TO_BT709,
+            [lin, 0.0, 0.0],
+        )));
+        for c in 0..3 {
+            assert!(
+                (out[0][c] - expected[c]).abs() < 1e-4,
+                "AcesAp1 primary order ch {c}: got {} expected {}",
+                out[0][c],
+                expected[c]
+            );
+        }
     }
 
     #[test]

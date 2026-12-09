@@ -44,14 +44,31 @@ pub fn scale_203_to_100(linear: f32) -> f32 {
 /// `L_out = L_in^gamma` where `gamma` is typically 1.15 (BBC) or
 /// 1.16 (ARIB). BT.2408 §5.1.3.2.
 ///
-/// Use after [`scale_100_to_203`] to produce an HDR signal that
-/// subjectively matches the SDR appearance on a 203 cd/m² display.
+/// Apply **before** [`scale_100_to_203`] on `[0, 1]` SDR-white-normalized
+/// linear light so SDR white (`1.0`) stays anchored at `1.0` and scales to
+/// `203 cd/m²` (applying after `scale_100_to_203` overshoots white by +11.15%
+/// to `225.6 cd/m²`). For chromaticity-preserving RGB adjustment per BT.2408-8
+/// §5.1.3.2, use [`ootf_gamma_adjust_rgb`].
 #[inline]
 pub fn ootf_gamma_adjust(linear: f32, gamma: f32) -> f32 {
-    if linear <= 0.0 {
+    if linear.is_nan() || linear <= 0.0 {
         return 0.0;
     }
     powf(linear, gamma)
+}
+
+/// Chromaticity-preserving luminance-coupled OOTF gamma adjustment per
+/// Report ITU-R BT.2408-8 §5.1.3.2 (Fig. 8): scales RGB by `Y^(gamma - 1)`
+/// using the supplied `luma` weights (`[0, 1]` SDR-white-normalized input,
+/// apply before [`scale_100_to_203`]).
+#[inline]
+pub fn ootf_gamma_adjust_rgb(rgb: [f32; 3], luma: [f32; 3], gamma: f32) -> [f32; 3] {
+    let y = rgb[0] * luma[0] + rgb[1] * luma[1] + rgb[2] * luma[2];
+    if y.is_nan() || y < f32::MIN_POSITIVE {
+        return [0.0, 0.0, 0.0];
+    }
+    let gain = powf(y, gamma - 1.0);
+    [rgb[0] * gain, rgb[1] * gain, rgb[2] * gain]
 }
 
 /// Apply the 203↔100 cd/m² gamma correction (BT.2408 Annex 11).
@@ -128,5 +145,14 @@ mod tests {
     fn gamma_preserves_black() {
         assert_eq!(gamma_203_to_100(0.0), 0.0);
         assert_eq!(gamma_100_to_203(0.0), 0.0);
+
+        // Issue #36: OOTF gamma before scale_100_to_203 anchors SDR white at 203 cd/m²,
+        // and ootf_gamma_adjust_rgb preserves chromaticity ratios.
+        let white_203 = scale_100_to_203(ootf_gamma_adjust(1.0, OOTF_GAMMA_BBC));
+        assert!((white_203 - 2.03).abs() < 1e-5);
+        let rgb = [0.6_f32, 0.3, 0.15];
+        let adj = ootf_gamma_adjust_rgb(rgb, crate::LUMA_BT709, OOTF_GAMMA_BBC);
+        assert!((adj[0] / adj[1] - rgb[0] / rgb[1]).abs() < 1e-5);
+        assert!((adj[1] / adj[2] - rgb[1] / rgb[2]).abs() < 1e-5);
     }
 }

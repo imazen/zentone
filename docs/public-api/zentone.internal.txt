@@ -10,15 +10,16 @@
 ## summary
 #
 #   free functions                              3
-#   inherent methods                            3
-#   trait roster entries (type × trait)        16
+#   inherent methods                            4
+#   trait roster entries (type × trait)        19
 #
 # per-module pub lines:
-#   (root)                            3
+#   (root)                            4
 #   curves                            3
 
-## items (6 lines)
+## items (7 lines)
 
+pub fn Bt2408PipelineManaged::assert_fields_are_eq(&self)
 pub fn Error::assert_fields_are_eq(&self)
 pub fn TonemapScratch::linear_rgb_capacity(&self) -> usize
 pub fn TonemapScratch::u8_rgb_capacity(&self) -> usize
@@ -26,8 +27,11 @@ pub fn curves::reinhard_extended(f32, f32) -> f32
 pub fn curves::reinhard_jodie([f32; 3], [f32; 3]) -> [f32; 3]
 pub fn curves::reinhard_simple(f32) -> f32
 
-## trait impls (16 types)
+## trait impls (19 types)
 
+Bt2408PipelineManaged: TrivialClone
+Bt2446BPipelineManaged: TrivialClone
+Bt2446CPipelineManaged: TrivialClone
 EetfSpace: TrivialClone
 FilmicSplineConfig: TrivialClone
 curves::AgxLook: TrivialClone
