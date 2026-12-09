@@ -9,8 +9,7 @@
 //! Key feature: 90% SDR maps to 75% HLG (HDR Reference White), so the
 //! SDR→HDR expansion is conservative and doesn't amplify clipped areas.
 //!
-//! Reference: ITU-R BT.2446-1 (03/2021) §5, aligns with BT.2408 Annex 10
-//! (NBCU "hybrid-linear" workflow).
+//! Reference: ITU-R BT.2446-1 (03/2021) §5 (Method B).
 
 use crate::ToneMap;
 
@@ -35,8 +34,7 @@ use crate::ToneMap;
 /// [`Bt2408Tonemapper`](crate::Bt2408Tonemapper) or
 /// `zenpixels_convert::hdr::Bt2446A` instead.
 ///
-/// Reference: ITU-R BT.2446-1 §5 (03/2021), aligned with BT.2408 Annex 10
-/// (NBCU "hybrid-linear" workflow).
+/// Reference: ITU-R BT.2446-1 §5 (03/2021, BBC Method B).
 ///
 /// # Examples
 ///
@@ -50,50 +48,79 @@ use crate::ToneMap;
 pub struct Bt2446B {
     /// Breakpoint luminance (normalized to input peak).
     breakpoint: f32,
-    /// Linear gain below breakpoint.
+    /// Linear gain below breakpoint (`hdr_peak / sdr_peak`, 1:1 in nits).
     gain: f32,
-    /// Log compression parameters above breakpoint.
+    /// Log compression parameters above breakpoint:
+    /// `y_sdr = log_scale * (ln(y + log_shift) - ln_ref) + log_offset`
+    /// solved for exact `C^1` continuity (`y_sdr'(breakpoint) == gain`) and
+    /// `y_sdr(1.0) == 1.0`.
     log_scale: f32,
     log_offset: f32,
-    /// `ln(breakpoint)`, so the log branch is `ln(y) - ln(breakpoint)` rather
-    /// than `ln(y / breakpoint)`: the quotient overflows to +Inf once
-    /// `y > breakpoint * f32::MAX` (a 4e37 channel does it at the default
-    /// 4000/100-nit breakpoint of 0.0195), and `ln(+Inf)` turned the
-    /// luminance ratio infinite and a zero channel into NaN (zentone#25/#26).
-    ln_breakpoint: f32,
+    log_shift: f32,
+    /// `ln(breakpoint + log_shift) = ln(log_scale / gain)`, using a difference
+    /// of logs so huge finite inputs (`f32::MAX`) never overflow `arg / ref`
+    /// to `+Inf` (zentone#25/#26).
+    ln_ref: f32,
 }
 
 impl Bt2446B {
     /// Create a Method B tonemapper.
     ///
-    /// `hdr_peak_nits`: peak luminance of HLG content (typically 1000).
+    /// `hdr_peak_nits`: peak luminance of HLG content (typically 1000 or 291).
     /// `sdr_peak_nits`: SDR target (typically 100).
+    ///
+    /// When `hdr_peak_nits <= sdr_peak_nits`, falls back cleanly to 1:1
+    /// passthrough clipped to `[0, 1]`.
     pub fn new(hdr_peak_nits: f32, sdr_peak_nits: f32) -> Self {
-        // The breakpoint corresponds to ~78% SDR (~55 cd/m² on 100 cd/m² display)
-        let sdr_bp_pct = 78.0;
-        let sdr_bp = sdr_bp_pct / 100.0;
+        if !hdr_peak_nits.is_finite()
+            || !sdr_peak_nits.is_finite()
+            || hdr_peak_nits <= 0.0
+            || sdr_peak_nits <= 0.0
+            || hdr_peak_nits <= sdr_peak_nits
+        {
+            return Self {
+                breakpoint: 1.0,
+                gain: 1.0,
+                log_scale: 0.0,
+                log_offset: 1.0,
+                log_shift: 0.0,
+                ln_ref: 0.0,
+            };
+        }
 
-        // Map the breakpoint to HDR luminance via the simplified path
-        // At 291 cd/m² with gamma ≈ 1.0, 78% SDR ≈ 55 cd/m² ≈ 19% of 291
-        let hdr_bp_nits = sdr_bp * sdr_peak_nits;
-        let breakpoint = hdr_bp_nits / hdr_peak_nits;
+        // Per ITU-R BT.2446-1 §5.2: linear 1:1 up to 78% non-linear BT.1886
+        // SDR = 0.78^2.4 ≈ 0.55088 linear (~55.09 cd/m² on a 100 cd/m² display).
+        let sdr_bp: f64 = libm::pow(0.78, 2.4);
+        let gain: f64 = f64::from(hdr_peak_nits) / f64::from(sdr_peak_nits);
+        let breakpoint: f64 = sdr_bp / gain;
 
-        // Linear gain below breakpoint: SDR = gain * HDR
-        let gain = sdr_bp / breakpoint;
-
-        // Log compression above breakpoint:
-        // SDR = log_scale * ln(HDR / breakpoint) + sdr_bp
-        // At HDR peak: SDR should reach ~1.0
-        // log_scale = (1.0 - sdr_bp) / ln(1.0 / breakpoint)
-        let log_scale = (1.0 - sdr_bp) / libm::logf(1.0 / breakpoint);
-        let log_offset = sdr_bp;
+        // Solve `k * ln(1 + gain * (1 - bp) / k) = 1 - sdr_bp` for `k > 0`
+        // so the log shoulder has exact C^1 continuity (`slope == gain` at `bp`)
+        // and reaches `1.0` at `y == 1.0`.
+        let target = 1.0 - sdr_bp;
+        let span = gain * (1.0 - breakpoint);
+        let mut lo = 1e-7_f64;
+        let mut hi = span.max(1.0) * 4.0;
+        for _ in 0..64 {
+            let mid = 0.5 * (lo + hi);
+            let val = mid * libm::log(1.0 + span / mid);
+            if val < target {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let k = 0.5 * (lo + hi);
+        let ref_val = k / gain;
+        let shift = ref_val - breakpoint;
 
         Self {
-            breakpoint,
-            gain,
-            log_scale,
-            log_offset,
-            ln_breakpoint: libm::logf(breakpoint),
+            breakpoint: breakpoint as f32,
+            gain: gain as f32,
+            log_scale: k as f32,
+            log_offset: sdr_bp as f32,
+            log_shift: shift as f32,
+            ln_ref: libm::log(ref_val) as f32,
         }
     }
 }
@@ -107,26 +134,28 @@ pub(crate) fn bt2446b_scalar(
     gain: f32,
     log_scale: f32,
     log_offset: f32,
-    ln_breakpoint: f32,
+    log_shift: f32,
+    ln_ref: f32,
 ) -> [f32; 3] {
     // BT.2020 luminance. `min(f32::MAX)` keeps three huge finite channels
     // from summing to +Inf, which would make the ratio below Inf/Inf = NaN.
     let y = (0.2627 * rgb[0] + 0.6780 * rgb[1] + 0.0593 * rgb[2]).min(f32::MAX);
-    if y <= 0.0 {
+    if y.is_nan() || y <= 0.0 {
         return [0.0, 0.0, 0.0];
     }
 
-    // Tone map luminance. See `ln_breakpoint` for why the log branch is a
-    // difference of logs and not `ln(y / breakpoint)`.
+    // Tone map luminance. Difference of logs avoids `y / ref` overflow on
+    // `f32::MAX` inputs (zentone#25/#26).
     let y_sdr = if y < breakpoint {
         gain * y
+    } else if log_scale <= 0.0 {
+        log_offset
     } else {
-        log_scale * (libm::logf(y) - ln_breakpoint) + log_offset
+        let arg = (y + log_shift).max(f32::MIN_POSITIVE);
+        log_scale * (libm::logf(arg) - ln_ref) + log_offset
     };
 
-    // Scale all channels by the luminance ratio. `y_sdr` is finite for every
-    // finite `y > 0`, so `ratio` is finite; a channel product may still reach
-    // +Inf, which the clamp maps to 1.0.
+    // Scale all channels by the luminance ratio.
     let ratio = y_sdr / y;
     [
         (rgb[0] * ratio).clamp(0.0, 1.0),
@@ -143,7 +172,8 @@ impl ToneMap for Bt2446B {
             self.gain,
             self.log_scale,
             self.log_offset,
-            self.ln_breakpoint,
+            self.log_shift,
+            self.ln_ref,
         )
     }
 
@@ -159,7 +189,8 @@ impl ToneMap for Bt2446B {
                 self.gain,
                 self.log_scale,
                 self.log_offset,
-                self.ln_breakpoint,
+                self.log_shift,
+                self.ln_ref,
             ),
             [v3, neon, wasm128, scalar]
         );
@@ -237,10 +268,33 @@ mod tests {
         let tm = Bt2446B::new(1000.0, 100.0);
         let out = tm.map_rgb([1.0, 1.0, 1.0]);
         assert!(
-            out[0] > 0.9 && out[0] <= 1.0,
-            "peak should map near 1.0: {}",
+            out[0] > 0.99 && out[0] <= 1.0,
+            "peak should map to 1.0, got {}",
             out[0]
         );
+
+        // Issue #37: C^1 continuity at breakpoint (78% BT.1886 = 0.55088 linear)
+        // and no singularity/inversion when hdr_peak <= sdr_peak.
+        let bp = tm.breakpoint;
+        let eps = 1e-4_f32;
+        let y_l = tm.map_rgb([bp - eps; 3])[0];
+        let y_m = tm.map_rgb([bp; 3])[0];
+        let y_r = tm.map_rgb([bp + eps; 3])[0];
+        let slope_l = (y_m - y_l) / eps;
+        let slope_r = (y_r - y_m) / eps;
+        assert!(
+            (slope_l - slope_r).abs() / slope_l < 0.05,
+            "Bt2446B C^1 kink at bp={bp}: left={slope_l}, right={slope_r}"
+        );
+        for (hdr, sdr) in [(78.0, 100.0), (100.0, 203.0), (100.0, 100.0)] {
+            let p = Bt2446B::new(hdr, sdr);
+            let a = p.map_rgb([0.5; 3])[0];
+            let b = p.map_rgb([1.0; 3])[0];
+            assert!(
+                a.is_finite() && b.is_finite() && b >= a,
+                "Bt2446B({hdr}, {sdr}) non-monotonic/non-finite: {a} -> {b}"
+            );
+        }
     }
 
     #[test]

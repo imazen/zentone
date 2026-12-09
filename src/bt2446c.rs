@@ -20,6 +20,12 @@ use crate::ToneMap;
 /// `f32::MAX` inputs cannot drive the log branch to infinity.
 const NITS_CEIL: f32 = 10_000.0;
 
+/// Maximum linear SDR output per ITU-R BT.2446-1 Table 1: `109%` non-linear
+/// BT.1886 signal corresponds to `1.09^2.4 ≈ 1.22971` linear (`~123 cd/m²` on
+/// a 100-nit SDR display), preserving the full `561..1000 cd/m²` highlight
+/// gradation without flat-clipping.
+pub(crate) const BT2446C_MAX_LINEAR: f32 = 1.229_71;
+
 /// BT.2446 Method C tonemapper.
 ///
 /// Operates on linear-light RGB. Input: `1.0 = hdr_peak_nits`.
@@ -244,14 +250,13 @@ impl ToneMap for Bt2446C {
         // §6.1.6: Inverse crosstalk.
         let sdr = self.inv_crosstalk(sdr_nits);
 
-        // §6.1.4 caps Y_SDR at 100 nits when clamping; equivalently
-        // post-mapping RGB is clamped to 109 % (118.4 → 109 by the
-        // spec's allowed super-white range). Negative output is clipped
-        // to 0 per the spec.
+        // §6.1.4 / Table 1 allows up to 109% non-linear BT.1886 super-white
+        // (`1.09^2.4 ≈ 1.2297` linear, ~123 cd/m² at 100-nit SDR), preserving
+        // highlight gradation up through 1000 cd/m² (~118.4 cd/m² = 1.184 linear).
         [
-            (sdr[0] * inv_sdr).clamp(0.0, 1.09),
-            (sdr[1] * inv_sdr).clamp(0.0, 1.09),
-            (sdr[2] * inv_sdr).clamp(0.0, 1.09),
+            (sdr[0] * inv_sdr).clamp(0.0, BT2446C_MAX_LINEAR),
+            (sdr[1] * inv_sdr).clamp(0.0, BT2446C_MAX_LINEAR),
+            (sdr[2] * inv_sdr).clamp(0.0, BT2446C_MAX_LINEAR),
         ]
     }
 
@@ -370,11 +375,18 @@ mod tests {
             let out = tm.map_rgb(rgb);
             for (i, c) in out.iter().enumerate() {
                 assert!(
-                    c.is_finite() && *c >= 0.0 && *c <= 1.2,
+                    c.is_finite() && *c >= 0.0 && *c <= BT2446C_MAX_LINEAR + 1e-5,
                     "Bt2446C({rgb:?})[{i}] = {c}"
                 );
             }
         }
+        // Issue #37: highlights in 561..1000 nits must NOT flat-clip at 1.09 linear.
+        let hi_600 = tm.map_rgb([0.6, 0.6, 0.6])[0];
+        let hi_1000 = tm.map_rgb([1.0, 1.0, 1.0])[0];
+        assert!(
+            hi_1000 > hi_600 + 0.05 && (hi_1000 - 1.1839).abs() < 0.01,
+            "highlights flat-clipped: 600n={hi_600}, 1000n={hi_1000}"
+        );
     }
 
     #[test]

@@ -295,6 +295,7 @@ const LB_2020: f32 = 0.0593;
 // ============================================================================
 
 #[archmage::magetypes(define(f32x8), v3, neon, wasm128, scalar)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn bt2446b_tier(
     token: Token,
     row: &mut [[f32; 3]],
@@ -302,7 +303,8 @@ pub(crate) fn bt2446b_tier(
     gain: f32,
     log_scale: f32,
     log_offset: f32,
-    ln_breakpoint: f32,
+    log_shift: f32,
+    ln_ref: f32,
 ) {
     let zero = f32x8::zero_t(token);
     let one = f32x8::splat_t(token, 1.0);
@@ -310,16 +312,15 @@ pub(crate) fn bt2446b_tier(
     let lg = f32x8::splat_t(token, LG_2020);
     let lb = f32x8::splat_t(token, LB_2020);
     let bp = f32x8::splat_t(token, breakpoint);
-    // ln(y / bp) = (log2(y) - log2(bp)) * ln 2. Dividing first overflowed to
-    // +Inf for y > bp * f32::MAX and made every channel NaN or 1.0
-    // (zentone#25/#26); the log-domain difference cannot overflow.
-    let log2_bp = f32x8::splat_t(token, ln_breakpoint / core::f32::consts::LN_2);
+    let log2_ref = f32x8::splat_t(token, ln_ref / core::f32::consts::LN_2);
     let gain_v = f32x8::splat_t(token, gain);
     let log_scale_v = f32x8::splat_t(token, log_scale);
     let log_offset_v = f32x8::splat_t(token, log_offset);
+    let log_shift_v = f32x8::splat_t(token, log_shift);
     let pos_eps = f32x8::splat_t(token, f32::MIN_POSITIVE);
     let fmax = f32x8::splat_t(token, f32::MAX);
     let ln2 = f32x8::splat_t(token, core::f32::consts::LN_2);
+    let has_log = log_scale > 0.0;
 
     let mut iter = row.chunks_exact_mut(8);
     for chunk in &mut iter {
@@ -334,14 +335,17 @@ pub(crate) fn bt2446b_tier(
         let r = f32x8::load_t(token, &ra);
         let g = f32x8::load_t(token, &ga);
         let b = f32x8::load_t(token, &ba);
-        // `min(fmax)`: three huge finite channels must not sum to +Inf
-        // (Inf / Inf = NaN in the ratio below).
         let y = (lr * r + lg * g + lb * b).min(fmax);
         let y_safe = y.max(pos_eps);
 
         let lo_branch = gain_v * y;
-        let ln_v = (y_safe.log2_midp() - log2_bp) * ln2;
-        let hi_branch = log_scale_v * ln_v + log_offset_v;
+        let hi_branch = if has_log {
+            let arg = (y + log_shift_v).max(pos_eps);
+            let ln_v = (arg.log2_midp() - log2_ref) * ln2;
+            log_scale_v * ln_v + log_offset_v
+        } else {
+            log_offset_v
+        };
         let below = y.simd_lt(bp);
         let y_sdr = f32x8::blend(below, lo_branch, hi_branch);
 
@@ -362,12 +366,7 @@ pub(crate) fn bt2446b_tier(
     }
     for px in iter.into_remainder().iter_mut() {
         *px = crate::bt2446b::bt2446b_scalar(
-            *px,
-            breakpoint,
-            gain,
-            log_scale,
-            log_offset,
-            ln_breakpoint,
+            *px, breakpoint, gain, log_scale, log_offset, log_shift, ln_ref,
         );
     }
 }
@@ -401,11 +400,9 @@ pub(crate) fn bt2446c_tier(
     let d_v = f32x8::splat_t(token, d);
     let do_crosstalk = a > 0.0;
 
-    let inv_a = if do_crosstalk {
-        -a / (1.0 - 3.0 * a)
-    } else {
-        0.0
-    };
+    let denom = 1.0 - 3.0 * a;
+    let do_inv_crosstalk = do_crosstalk && denom.abs() >= 1e-6;
+    let inv_a = if do_inv_crosstalk { -a / denom } else { 0.0 };
     let inv_d = 1.0 - 2.0 * inv_a;
     let inv_a_v = f32x8::splat_t(token, inv_a);
     let inv_d_v = f32x8::splat_t(token, inv_d);
@@ -420,7 +417,7 @@ pub(crate) fn bt2446c_tier(
     let inv_sdr = f32x8::splat_t(token, 1.0 / sdr_peak_nits);
     let nits_ceil = f32x8::splat_t(token, 10_000.0);
     let lo = f32x8::splat_t(token, 0.0);
-    let hi = f32x8::splat_t(token, 1.09);
+    let hi = f32x8::splat_t(token, crate::bt2446c::BT2446C_MAX_LINEAR);
     let pos_eps = f32x8::splat_t(token, f32::MIN_POSITIVE);
     let ln2 = f32x8::splat_t(token, core::f32::consts::LN_2);
 
@@ -464,7 +461,7 @@ pub(crate) fn bt2446c_tier(
         let sdr_g = cg_ * ratio;
         let sdr_b = cb_ * ratio;
 
-        let (or_nits, og_nits, ob_nits) = if do_crosstalk {
+        let (or_nits, og_nits, ob_nits) = if do_inv_crosstalk {
             (
                 inv_d_v * sdr_r + inv_a_v * sdr_g + inv_a_v * sdr_b,
                 inv_a_v * sdr_r + inv_d_v * sdr_g + inv_a_v * sdr_b,
@@ -518,7 +515,7 @@ pub(crate) fn bt2446c_tier(
         };
         let ratio = y_sdr / y;
         let sdr_nits = [ct[0] * ratio, ct[1] * ratio, ct[2] * ratio];
-        let sdr = if do_crosstalk {
+        let sdr = if do_inv_crosstalk {
             [
                 inv_d * sdr_nits[0] + inv_a * sdr_nits[1] + inv_a * sdr_nits[2],
                 inv_a * sdr_nits[0] + inv_d * sdr_nits[1] + inv_a * sdr_nits[2],
@@ -528,9 +525,9 @@ pub(crate) fn bt2446c_tier(
             sdr_nits
         };
         *px = [
-            (sdr[0] * inv_sdr_scalar).clamp(0.0, 1.09),
-            (sdr[1] * inv_sdr_scalar).clamp(0.0, 1.09),
-            (sdr[2] * inv_sdr_scalar).clamp(0.0, 1.09),
+            (sdr[0] * inv_sdr_scalar).clamp(0.0, crate::bt2446c::BT2446C_MAX_LINEAR),
+            (sdr[1] * inv_sdr_scalar).clamp(0.0, crate::bt2446c::BT2446C_MAX_LINEAR),
+            (sdr[2] * inv_sdr_scalar).clamp(0.0, crate::bt2446c::BT2446C_MAX_LINEAR),
         ];
     }
 }

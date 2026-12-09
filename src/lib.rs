@@ -85,9 +85,9 @@
 //! ```
 //! use zentone::{Bt2446C, ToneMap};
 //!
-//! // 1000 cd/m² HDR content → 203 cd/m² SDR (HDR Reference White).
+//! // 1000 cd/m² HDR content → 100 cd/m² SDR (BT.2446-1 §6.1.4 calibration).
 //! // Input scale: 1.0 = hdr_peak_nits; output scale: 1.0 = sdr_peak_nits.
-//! let curve = Bt2446C::new(1000.0, 203.0);
+//! let curve = Bt2446C::new(1000.0, 100.0);
 //! let sdr = curve.map_rgb([2.0, 1.0, 0.5]);
 //! assert!(sdr.iter().all(|&c| c.is_finite() && c >= 0.0));
 //! ```
