@@ -369,6 +369,7 @@ fn full_frame_4k_row_monotonic_and_bounded() {
         // Check: no NaN/Inf, bounded output, monotonic luminance
         let mut last_lum = -1.0_f32;
         let mut mono_violations = 0_u32;
+        let mut first_viol: Option<(usize, f32, f32)> = None;
         for (px, chunk) in row.as_chunks::<3>().0.iter().enumerate() {
             for (i, c) in chunk.iter().enumerate() {
                 assert!(
@@ -389,12 +390,15 @@ fn full_frame_4k_row_monotonic_and_bounded() {
             let out_lum = lum([chunk[0], chunk[1], chunk[2]]);
             if case.monotonic && out_lum < last_lum - 1e-5 {
                 mono_violations += 1;
+                if first_viol.is_none() {
+                    first_viol = Some((px, last_lum, out_lum));
+                }
             }
             last_lum = out_lum;
         }
         assert!(
             mono_violations == 0,
-            "{}: {mono_violations} monotonicity violations on 4K row",
+            "{}: {mono_violations} monotonicity violations on 4K row (first: {first_viol:?})",
             case.name
         );
     }

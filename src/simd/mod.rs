@@ -41,14 +41,31 @@ pub(crate) fn reinhard_simple_row(row: &mut [f32], ch: usize) {
 /// `*_row` kernels already use.
 #[inline]
 pub(crate) fn bt2390_row(row: &mut [f32], ch: usize, source_peak: f32, target_peak: f32) {
-    // Identity case: the scalar kernel returns the input unchanged.
-    if source_peak <= target_peak {
+    // Identity case: clamp negatives identically to `ToneMapCurve::Bt2390::map_rgb`.
+    if source_peak <= target_peak || source_peak <= 0.0 {
+        match ch {
+            3 => {
+                for px in row.chunks_exact_mut(3) {
+                    px[0] = px[0].max(0.0);
+                    px[1] = px[1].max(0.0);
+                    px[2] = px[2].max(0.0);
+                }
+            }
+            4 => {
+                for px in row.chunks_exact_mut(4) {
+                    px[0] = px[0].max(0.0);
+                    px[1] = px[1].max(0.0);
+                    px[2] = px[2].max(0.0);
+                }
+            }
+            _ => {}
+        }
         return;
     }
     let p = Bt2390Params {
         inv_source: 1.0 / source_peak,
         ks: (1.5 * target_peak / source_peak - 0.5).clamp(0.0, 1.0),
-        out_scale: target_peak / source_peak,
+        out_scale: target_peak,
     };
     match ch {
         3 => incant!(bt2390_3_tier(row, &p), [v4, v3, neon, wasm128, scalar]),
@@ -776,27 +793,26 @@ fn agx_kernel_8(
     let z2g = (z0g.max(floor).log2_midp().max(min_ev).min(max_ev) - min_ev) * recip;
     let z2b = (z0b.max(floor).log2_midp().max(min_ev).min(max_ev) - min_ev) * recip;
 
-    // Contrast polynomial with endpoint normalization (poly(0)=0.002857,
-    // poly(1)=0.982059 → renormalize so 0→0, 1→1 matches Blender's LUT).
+    // Contrast polynomial normalized to 0→0, 1→1 and re-centered at `u = x - 0.5`
+    // so every partial sum stays < 0.8 (avoiding ~38x f32 cancellation near x=1).
+    let zero = f32x8::zero_t(token);
+    let half = f32x8::splat_t(token, 0.5);
     let contrast = |x: f32x8| -> f32x8 {
-        let x2 = x * x;
-        let x4 = x2 * x2;
-        let x6 = x4 * x2;
-        let w0 = f32x8::splat_t(token, 0.002857) + f32x8::splat_t(token, -0.1718) * x;
-        let w1 = f32x8::splat_t(token, 4.361) + f32x8::splat_t(token, -28.72) * x;
-        let w2 = f32x8::splat_t(token, 92.06) + f32x8::splat_t(token, -126.7) * x;
-        let w3 = f32x8::splat_t(token, 78.01) + f32x8::splat_t(token, -17.86) * x;
-        let raw = w0 + w1 * x2 + w2 * x4 + w3 * x6;
-        let p0 = f32x8::splat_t(token, 0.002857);
-        let scale = f32x8::splat_t(token, 1.0 / (0.982059 - 0.002857));
-        (raw - p0) * scale
+        let u = x - half;
+        let u2 = u * u;
+        let u4 = u2 * u2;
+        let u6 = u4 * u2;
+        let w0 = f32x8::splat_t(token, 0.294_219_17) + f32x8::splat_t(token, 1.796_245_8) * u;
+        let w1 = f32x8::splat_t(token, 2.460_932_5) + f32x8::splat_t(token, -5.508_311_7) * u;
+        let w2 = f32x8::splat_t(token, -10.508_557) + f32x8::splat_t(token, 13.853_117) * u;
+        let w3 = f32x8::splat_t(token, 15.829_216) + f32x8::splat_t(token, -18.239_342) * u;
+        (w0 + w1 * u2 + w2 * u4 + w3 * u6).max(zero)
     };
     let cr = contrast(z2r);
     let cg = contrast(z2g);
     let cb = contrast(z2b);
 
     // Look transform: slope → pow → saturation blend. None = no-op (Default).
-    let zero = f32x8::zero_t(token);
     let (lr, lg, lb) = match params {
         None => (cr, cg, cb),
         Some((slope, power, saturation)) => {
@@ -804,13 +820,21 @@ fn agx_kernel_8(
             let dg = (f32x8::splat_t(token, slope[1]) * cg).max(zero);
             let db = (f32x8::splat_t(token, slope[2]) * cb).max(zero);
 
+            let pow_pos = |v: f32x8, p: f32| {
+                let res = if p > 1.0 {
+                    v * v.pow_midp(p - 1.0)
+                } else {
+                    v.pow_midp(p)
+                };
+                f32x8::blend(v.simd_gt(zero), res, zero)
+            };
             let (zr, zg, zb) = if power == [1.0, 1.0, 1.0] {
                 (dr, dg, db)
             } else {
                 (
-                    dr.pow_midp(power[0]),
-                    dg.pow_midp(power[1]),
-                    db.pow_midp(power[2]),
+                    pow_pos(dr, power[0]),
+                    pow_pos(dg, power[1]),
+                    pow_pos(db, power[2]),
                 )
             };
 
@@ -825,23 +849,33 @@ fn agx_kernel_8(
         }
     };
 
-    // Outset matrix + clamp to [0, 1].
+    // Outset matrix + clamp to [0, 1] + 2.2 display EOTF -> display-linear.
+    // Using `v * v * pow_midp(v, 0.2)` reduces the mantissa-boundary step of
+    // `pow_midp` by 11x compared to `pow_midp(2.2)`, keeping 4K ramps strictly
+    // monotonic and within 1e-6 of `libm::powf(v, 2.2)`.
     let one = f32x8::splat_t(token, 1.0);
-    let or = (f32x8::splat_t(token, 1.19744107688770) * lr
-        + f32x8::splat_t(token, -0.144261512698001) * lg
-        + f32x8::splat_t(token, -0.0531795641897042) * lb)
-        .max(zero)
-        .min(one);
-    let og = (f32x8::splat_t(token, -0.196474626321346) * lr
-        + f32x8::splat_t(token, 1.35409513146973) * lg
-        + f32x8::splat_t(token, -0.157620505148385) * lb)
-        .max(zero)
-        .min(one);
-    let ob = (f32x8::splat_t(token, -0.146557417106601) * lr
-        + f32x8::splat_t(token, -0.108284058788469) * lg
-        + f32x8::splat_t(token, 1.25484147589507) * lb)
-        .max(zero)
-        .min(one);
+    let pow22 = |v: f32x8| f32x8::blend(v.simd_gt(zero), v * v * v.pow_midp(0.2), zero);
+    let or = pow22(
+        (f32x8::splat_t(token, 1.19744107688770) * lr
+            + f32x8::splat_t(token, -0.144261512698001) * lg
+            + f32x8::splat_t(token, -0.0531795641897042) * lb)
+            .max(zero)
+            .min(one),
+    );
+    let og = pow22(
+        (f32x8::splat_t(token, -0.196474626321346) * lr
+            + f32x8::splat_t(token, 1.35409513146973) * lg
+            + f32x8::splat_t(token, -0.157620505148385) * lb)
+            .max(zero)
+            .min(one),
+    );
+    let ob = pow22(
+        (f32x8::splat_t(token, -0.146557417106601) * lr
+            + f32x8::splat_t(token, -0.108284058788469) * lg
+            + f32x8::splat_t(token, 1.25484147589507) * lb)
+            .max(zero)
+            .min(one),
+    );
 
     (or.to_array(), og.to_array(), ob.to_array())
 }
@@ -855,9 +889,9 @@ fn agx_3_tier(row: &mut [f32], params: Option<([f32; 3], [f32; 3], [f32; 3])>) {
         let mut ga = [0.0_f32; 8];
         let mut ba = [0.0_f32; 8];
         for i in 0..8 {
-            ra[i] = chunk[i * 3].abs();
-            ga[i] = chunk[i * 3 + 1].abs();
-            ba[i] = chunk[i * 3 + 2].abs();
+            ra[i] = chunk[i * 3].max(0.0);
+            ga[i] = chunk[i * 3 + 1].max(0.0);
+            ba[i] = chunk[i * 3 + 2].max(0.0);
         }
         let (ro, go, bo) = incant!(
             agx_kernel_8(ra, ga, ba, params),
@@ -886,9 +920,9 @@ fn agx_4_tier(row: &mut [f32], params: Option<([f32; 3], [f32; 3], [f32; 3])>) {
         let mut ga = [0.0_f32; 8];
         let mut ba = [0.0_f32; 8];
         for i in 0..8 {
-            ra[i] = chunk[i * 4].abs();
-            ga[i] = chunk[i * 4 + 1].abs();
-            ba[i] = chunk[i * 4 + 2].abs();
+            ra[i] = chunk[i * 4].max(0.0);
+            ga[i] = chunk[i * 4 + 1].max(0.0);
+            ba[i] = chunk[i * 4 + 2].max(0.0);
         }
         let (ro, go, bo) = incant!(
             agx_kernel_8(ra, ga, ba, params),
@@ -930,6 +964,7 @@ pub(crate) struct Bt2390Params {
 /// helper: `Token`/`f32x8` only exist inside a `#[magetypes]` body.
 macro_rules! bt2390_body {
     ($token:ident, $chunk:expr, $p:expr) => {{
+        let zero = f32x8::zero_t($token);
         let one = f32x8::splat_t($token, 1.0);
         let two = f32x8::splat_t($token, 2.0);
         let three = f32x8::splat_t($token, 3.0);
@@ -940,7 +975,8 @@ macro_rules! bt2390_body {
         let inv_source = f32x8::splat_t($token, $p.inv_source);
         let out_scale = f32x8::splat_t($token, $p.out_scale);
 
-        let e1 = (f32x8::load_t($token, $chunk) * inv_source).min(one);
+        let raw = f32x8::load_t($token, $chunk) * inv_source;
+        let e1 = f32x8::blend(raw.simd_gt(zero), raw, zero).min(one);
         let t = (e1 - ks) * inv_one_minus_ks;
         let t2 = t * t;
         let t3 = t2 * t;
@@ -957,20 +993,21 @@ macro_rules! bt2390_body {
 #[archmage::magetypes(define(f32x8), v4(cfg(avx512)), v3, neon, wasm128, scalar)]
 fn bt2390_3_tier(token: Token, row: &mut [f32], p: &Bt2390Params) {
     let src_peak = 1.0 / p.inv_source;
-    let tgt_peak = p.out_scale * src_peak;
+    let tgt_peak = p.out_scale;
     let (chunks, tail) = f32x8::partition_slice_mut_t(token, row);
     for chunk in chunks.iter_mut() {
         bt2390_body!(token, chunk, p).store(chunk);
     }
     for v in tail.iter_mut() {
-        *v = crate::curves::bt2390_tonemap((*v * p.inv_source).min(1.0), src_peak, tgt_peak);
+        *v = crate::curves::bt2390_tonemap((*v * p.inv_source).clamp(0.0, 1.0), src_peak, tgt_peak)
+            * src_peak;
     }
 }
 
 #[archmage::magetypes(define(f32x8), v4(cfg(avx512)), v3, neon, wasm128, scalar)]
 fn bt2390_4_tier(token: Token, row: &mut [f32], p: &Bt2390Params) {
     let src_peak = 1.0 / p.inv_source;
-    let tgt_peak = p.out_scale * src_peak;
+    let tgt_peak = p.out_scale;
     let (chunks, tail) = f32x8::partition_slice_mut_t(token, row);
     for chunk in chunks.iter_mut() {
         let alphas = [chunk[3], chunk[7]];
@@ -980,7 +1017,11 @@ fn bt2390_4_tier(token: Token, row: &mut [f32], p: &Bt2390Params) {
     }
     for c in tail.chunks_exact_mut(4) {
         for v in c.iter_mut().take(3) {
-            *v = crate::curves::bt2390_tonemap((*v * p.inv_source).min(1.0), src_peak, tgt_peak);
+            *v = crate::curves::bt2390_tonemap(
+                (*v * p.inv_source).clamp(0.0, 1.0),
+                src_peak,
+                tgt_peak,
+            ) * src_peak;
         }
     }
 }
