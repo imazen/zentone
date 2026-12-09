@@ -21,6 +21,7 @@ adheres to semver.
 
 ### Added
 
+- **BT.2390-12 §5.4.1 / BT.2408-8 Annex 5 spec-correctness:** Upgraded `curves::bt2390_tonemap` / `bt2390_tonemap_ext` and `ToneMapCurve::Bt2390 { source_peak, target_peak }` from the non-spec linear-domain approximation to the spec-correct ST.2084 PQ-domain Hermite EETF (parity-tested against `libplacebo`'s PQ `bt2390()` to `< 4.5e-5`, with `baked_peaks()` in `zenpixels-convert` DI). Added `EetfSpace::Rgb` (`Bt2408Tonemapper::rgb`), vectorized `EetfSpace::Ictcp` and `EetfSpace::Rgb` SIMD strip kernels (`bt2408_ictcp_strip`, `bt2408_rgb_strip`), and exact `content_max_nits <= display_max_nits` passthrough across all four EETF spaces.
 - **BT.2408 `ICtCp` application space (#38):** Added `EetfSpace::Ictcp` and `Bt2408Tonemapper::ictcp(content_max_nits, display_max_nits)` implementing ITU-R BT.2100-3 Table 6 `RGB_BT2020 ↔ LMS ↔ PQ ↔ ICtCp` with BT.2390-12 §5.4.1 / BT.2408 Annex 5 chroma scaling `min(I_out / I_in, I_in / I_out)`.
 - **ITU curve accessors & traits:** Added `Bt2446B::{hdr_peak_nits, sdr_peak_nits}` and `Bt2446C::{hdr_peak_nits, sdr_peak_nits}` getters; derived `Debug, Clone` on `Bt2408Tonemapper`, `Bt2446B`, and `Bt2446C`.
 - **Gain-map headroom weighting (#34):** Added defaulted `LumaToneMap::hdr_headroom_linear(&self) -> f32` and `LumaGainMapSplitter::apply_row_weighted(..., weight)` for ISO 21496-1 partial-HDR display adaptation (`weight ∈ [-1, 1]`).

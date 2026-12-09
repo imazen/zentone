@@ -109,6 +109,24 @@ fn bt2408_pq_eetf_tier(token: Token, pq: &mut [f32], p: &Bt2408Params) {
 /// cancellation amplification near peak PQ) plus the SIMD Hermite EETF stage.
 #[inline]
 fn bt2408_strip_impl<const MAX_RGB: bool>(row: &mut [[f32; 3]], p: &Bt2408Params) {
+    if p.content_max_nits <= p.display_max_nits {
+        for px in row.iter_mut() {
+            let signal = if MAX_RGB {
+                px[0].max(px[1]).max(px[2])
+            } else {
+                p.luma[0] * px[0] + p.luma[1] * px[1] + p.luma[2] * px[2]
+            };
+            if signal * p.content_max_nits <= 0.0 {
+                *px = [0.0, 0.0, 0.0];
+            } else {
+                px[0] *= p.normalizer;
+                px[1] *= p.normalizer;
+                px[2] *= p.normalizer;
+            }
+        }
+        return;
+    }
+
     const CHUNK: usize = 256;
     const INV_10000: f32 = 1.0 / 10000.0;
     const CUTOFF: f32 = 1e-6;
@@ -163,6 +181,202 @@ pub(crate) fn bt2408_yrgb_strip(row: &mut [[f32; 3]], p: &Bt2408Params) {
 
 pub(crate) fn bt2408_maxrgb_strip(row: &mut [[f32; 3]], p: &Bt2408Params) {
     bt2408_strip_impl::<true>(row, p);
+}
+
+/// Apply ITU-R BT.2390-12 §5.4.1 / BT.2100-3 Table 6 `ICtCp` PQ-domain EETF
+/// over a strip using vectorized `linear-srgb` PQ OETF/EOTF slices + SIMD
+/// Hermite EETF.
+pub(crate) fn bt2408_ictcp_strip(row: &mut [[f32; 3]], p: &Bt2408Params) {
+    if p.content_max_nits <= p.display_max_nits {
+        for px in row.iter_mut() {
+            px[0] = (px[0].max(0.0) * p.normalizer).min(1.0);
+            px[1] = (px[1].max(0.0) * p.normalizer).min(1.0);
+            px[2] = (px[2].max(0.0) * p.normalizer).min(1.0);
+        }
+        return;
+    }
+
+    const CHUNK: usize = 256;
+    const INV_4096_10K: f32 = 1.0 / (4096.0 * 10000.0);
+    const INV_4096: f32 = 1.0 / 4096.0;
+    let inv_disp = 1.0 / p.display_max_nits;
+
+    let mut lms_buf = [0.0_f32; CHUNK * 3];
+    let mut i_in_buf = [0.0_f32; CHUNK];
+    let mut i_out_buf = [0.0_f32; CHUNK];
+    let mut ct_buf = [0.0_f32; CHUNK];
+    let mut cp_buf = [0.0_f32; CHUNK];
+    let mut zero_mask = [false; CHUNK];
+
+    for chunk in row.chunks_mut(CHUNK) {
+        let n = chunk.len();
+        for (i, px) in chunk.iter().enumerate() {
+            let r = (px[0].max(0.0) * p.content_max_nits).min(10000.0);
+            let g = (px[1].max(0.0) * p.content_max_nits).min(10000.0);
+            let b = (px[2].max(0.0) * p.content_max_nits).min(10000.0);
+            zero_mask[i] = r == 0.0 && g == 0.0 && b == 0.0;
+            let base = i * 3;
+            lms_buf[base] = (1688.0 * r + 2146.0 * g + 262.0 * b) * INV_4096_10K;
+            lms_buf[base + 1] = (683.0 * r + 2951.0 * g + 462.0 * b) * INV_4096_10K;
+            lms_buf[base + 2] = (99.0 * r + 309.0 * g + 3688.0 * b) * INV_4096_10K;
+        }
+
+        linear_srgb::default::linear_to_pq_slice(&mut lms_buf[..n * 3]);
+
+        for i in 0..n {
+            let base = i * 3;
+            let lp = lms_buf[base];
+            let mp = lms_buf[base + 1];
+            let sp = lms_buf[base + 2];
+            let i_in = 0.5 * (lp + mp);
+            i_in_buf[i] = i_in;
+            i_out_buf[i] = i_in;
+            ct_buf[i] = (6610.0 * lp - 13613.0 * mp + 7003.0 * sp) * INV_4096;
+            cp_buf[i] = (17933.0 * lp - 17390.0 * mp - 543.0 * sp) * INV_4096;
+        }
+
+        archmage::incant!(
+            bt2408_pq_eetf_tier(&mut i_out_buf[..n], p),
+            [v3, neon, wasm128, scalar]
+        );
+
+        for i in 0..n {
+            let i_in = i_in_buf[i];
+            let i_out = i_out_buf[i];
+            let chroma_scale = if i_in > 1e-6 && i_out > 0.0 {
+                (i_out / i_in).min(i_in / i_out)
+            } else {
+                0.0
+            };
+            let ct = ct_buf[i] * chroma_scale;
+            let cp = cp_buf[i] * chroma_scale;
+            let base = i * 3;
+            lms_buf[base] = (i_out + 0.008_609_037 * ct + 0.111_029_625 * cp).clamp(0.0, 1.0);
+            lms_buf[base + 1] = (i_out - 0.008_609_037 * ct - 0.111_029_625 * cp).clamp(0.0, 1.0);
+            lms_buf[base + 2] = (i_out + 0.560_031_34 * ct - 0.320_627_18 * cp).clamp(0.0, 1.0);
+        }
+
+        linear_srgb::default::pq_to_linear_slice(&mut lms_buf[..n * 3]);
+
+        for (i, px) in chunk.iter_mut().enumerate() {
+            if zero_mask[i] {
+                *px = [0.0, 0.0, 0.0];
+                continue;
+            }
+            let base = i * 3;
+            let l_out = lms_buf[base] * 10000.0;
+            let m_out = lms_buf[base + 1] * 10000.0;
+            let s_out = lms_buf[base + 2] * 10000.0;
+            px[0] = ((3.436_606_6 * l_out - 2.506_452 * m_out + 0.069_845_42 * s_out) * inv_disp)
+                .clamp(0.0, 1.0);
+            px[1] = ((-0.791_329_56 * l_out + 1.983_600_5 * m_out - 0.192_270_9 * s_out)
+                * inv_disp)
+                .clamp(0.0, 1.0);
+            px[2] = ((-0.025_949_9 * l_out - 0.098_913_714 * m_out + 1.124_863_6 * s_out)
+                * inv_disp)
+                .clamp(0.0, 1.0);
+        }
+    }
+}
+
+/// Apply per-channel `R'G'B'` PQ-domain BT.2390 / BT.2408 EETF over a strip.
+pub(crate) fn bt2408_rgb_strip(row: &mut [[f32; 3]], p: &Bt2408Params) {
+    if p.content_max_nits <= p.display_max_nits {
+        for px in row.iter_mut() {
+            px[0] = (px[0].max(0.0) * p.normalizer).min(1.0);
+            px[1] = (px[1].max(0.0) * p.normalizer).min(1.0);
+            px[2] = (px[2].max(0.0) * p.normalizer).min(1.0);
+        }
+        return;
+    }
+
+    const CHUNK: usize = 256;
+    const INV_10000: f32 = 1.0 / 10000.0;
+    let inv_disp = 1.0 / p.display_max_nits;
+    let mut pq_buf = [0.0_f32; CHUNK * 3];
+
+    for chunk in row.chunks_mut(CHUNK) {
+        let n = chunk.len() * 3;
+        let flat = chunk.as_flattened_mut();
+        for (dst, &src) in pq_buf[..n].iter_mut().zip(flat.iter()) {
+            *dst = if src > 0.0 {
+                (src * p.content_max_nits).min(10000.0) * INV_10000
+            } else {
+                0.0
+            };
+        }
+        let pq_slice = &mut pq_buf[..n];
+        linear_srgb::default::linear_to_pq_slice(pq_slice);
+        archmage::incant!(
+            bt2408_pq_eetf_tier(pq_slice, p),
+            [v3, neon, wasm128, scalar]
+        );
+        linear_srgb::default::pq_to_linear_slice(pq_slice);
+        for (dst, &lin) in flat.iter_mut().zip(pq_slice.iter()) {
+            *dst = if *dst > 0.0 {
+                (lin * 10000.0 * inv_disp).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+        }
+    }
+}
+
+/// Apply per-channel PQ-domain BT.2390 EETF on an interleaved RGB (`ch=3`) or
+/// RGBA (`ch=4`, alpha preserved) slice.
+pub(crate) fn bt2390_pq_row(row: &mut [f32], ch: usize, p: &Bt2408Params) {
+    if ch == 3 {
+        let (strip, _) = row.as_chunks_mut::<3>();
+        bt2408_rgb_strip(strip, p);
+        return;
+    }
+    if ch != 4 {
+        return;
+    }
+    if p.content_max_nits <= p.display_max_nits {
+        for px in row.chunks_exact_mut(4) {
+            px[0] = (px[0].max(0.0) * p.normalizer).min(1.0);
+            px[1] = (px[1].max(0.0) * p.normalizer).min(1.0);
+            px[2] = (px[2].max(0.0) * p.normalizer).min(1.0);
+        }
+        return;
+    }
+
+    const CHUNK: usize = 256;
+    const INV_10000: f32 = 1.0 / 10000.0;
+    let inv_disp = 1.0 / p.display_max_nits;
+    let mut pq_buf = [0.0_f32; CHUNK * 3];
+
+    for chunk in row.chunks_mut(CHUNK * 4) {
+        let n_px = chunk.len() / 4;
+        for (i, px) in chunk.chunks_exact(4).enumerate() {
+            let base = i * 3;
+            for c in 0..3 {
+                pq_buf[base + c] = if px[c] > 0.0 {
+                    (px[c] * p.content_max_nits).min(10000.0) * INV_10000
+                } else {
+                    0.0
+                };
+            }
+        }
+        let pq_slice = &mut pq_buf[..n_px * 3];
+        linear_srgb::default::linear_to_pq_slice(pq_slice);
+        archmage::incant!(
+            bt2408_pq_eetf_tier(pq_slice, p),
+            [v3, neon, wasm128, scalar]
+        );
+        linear_srgb::default::pq_to_linear_slice(pq_slice);
+        for (i, px) in chunk.chunks_exact_mut(4).enumerate() {
+            let base = i * 3;
+            for c in 0..3 {
+                px[c] = if px[c] > 0.0 {
+                    (pq_slice[base + c] * 10000.0 * inv_disp).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+            }
+        }
+    }
 }
 
 // ============================================================================

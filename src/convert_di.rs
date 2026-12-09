@@ -209,13 +209,14 @@ impl ToneMapper for Bt2408Tonemapper {
             EetfSpace::Yrgb => "bt2408-yrgb",
             EetfSpace::MaxRgb => "bt2408-maxrgb",
             EetfSpace::Ictcp => "bt2408-ictcp",
+            EetfSpace::Rgb => "bt2408-rgb",
         }
     }
 
     fn working_primaries_for(&self, _target: Primaries) -> Primaries {
         match self.space() {
             EetfSpace::Yrgb => primaries_for_luma(self.luma()),
-            EetfSpace::MaxRgb | EetfSpace::Ictcp => Primaries::Bt2020,
+            EetfSpace::MaxRgb | EetfSpace::Ictcp | EetfSpace::Rgb => Primaries::Bt2020,
         }
     }
 
@@ -246,6 +247,7 @@ impl ToneMapper for Bt2408PipelineManaged {
                 Bt2408Tonemapper::max_rgb(ctx.source_peak_nits, ctx.target_peak_nits)
             }
             EetfSpace::Ictcp => Bt2408Tonemapper::ictcp(ctx.source_peak_nits, ctx.target_peak_nits),
+            EetfSpace::Rgb => Bt2408Tonemapper::rgb(ctx.source_peak_nits, ctx.target_peak_nits),
         };
         Ok(PreparedMapper::Streaming(Box::new(ToneMapStripExecutor {
             curve,
@@ -258,6 +260,7 @@ impl ToneMapper for Bt2408PipelineManaged {
             EetfSpace::Yrgb => "bt2408-yrgb",
             EetfSpace::MaxRgb => "bt2408-maxrgb",
             EetfSpace::Ictcp => "bt2408-ictcp",
+            EetfSpace::Rgb => "bt2408-rgb",
         }
     }
 
@@ -491,9 +494,9 @@ impl ToneMapper for ToneMapCurve {
         check_pulse(pulse)?;
         validate_peaks(ctx.source_peak_nits, ctx.target_peak_nits)?;
         let in_scale = match *self {
-            // `Bt2390 { source_peak, target_peak }` with `source_peak <= 1.0`
-            // already expects `[0, 1]` peak-normalized input.
-            ToneMapCurve::Bt2390 { source_peak, .. } if source_peak <= 1.0 => 1.0,
+            // `Bt2390 { source_peak, target_peak }` takes content-normalized
+            // `[0, 1]` input (`1.0 = source_peak` nits), matching `baked_peaks()`.
+            ToneMapCurve::Bt2390 { .. } => 1.0,
             _ => ctx.source_peak_nits / HDR_REF_WHITE_NITS,
         };
         Ok(PreparedMapper::Streaming(Box::new(ToneMapStripExecutor {
@@ -524,6 +527,12 @@ impl ToneMapper for ToneMapCurve {
     }
 
     fn baked_peaks(&self) -> Option<(f32, f32)> {
-        None
+        match *self {
+            ToneMapCurve::Bt2390 {
+                source_peak,
+                target_peak,
+            } => Some((source_peak, target_peak)),
+            _ => None,
+        }
     }
 }

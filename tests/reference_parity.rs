@@ -138,45 +138,56 @@ fn bt2408_tonemap_nits_matches_libplacebo_pq() {
     println!("bt2408_tonemap_nits: checked {checked} rows, max_rel_err={max_err:.6e}");
 }
 
-/// Test zentone's bt2390_tonemap and bt2390_tonemap_ext against
-/// libplacebo's scene-linear BT.2390 EETF. This is an exact comparison
-/// (no PQ conversion involved), so we use tight tolerance.
+/// Test zentone's `curves::bt2390_tonemap` against libplacebo's PQ-domain
+/// BT.2390 EETF at knee_offset=0.5 (ITU-R BT.2390-12 §5.4.1 standard).
 #[test]
-fn bt2390_scene_linear_matches_libplacebo() {
+fn bt2390_tonemap_matches_libplacebo_pq() {
     let csv = read_csv("libplacebo_bt2390.csv");
 
     let mut checked = 0;
     let mut max_err: f32 = 0.0;
 
-    for cols in parse_rows(&csv, "source_peak,target_peak,min_lum,input,output") {
+    for cols in parse_rows(
+        &csv,
+        "content_nits,display_nits,knee_offset,input_nits,output_linear",
+    ) {
         if cols.len() != 5 {
             continue;
         }
-        let source: f32 = cols[0].parse().unwrap();
-        let target: f32 = cols[1].parse().unwrap();
-        let min_lum: f32 = cols[2].parse().unwrap();
-        let input: f32 = cols[3].parse().unwrap();
-        let expected: f32 = cols[4].parse().unwrap();
+        let content: f32 = cols[0].parse().unwrap();
+        let display: f32 = cols[1].parse().unwrap();
+        let offset: f32 = cols[2].parse().unwrap();
+        let input_nits: f32 = cols[3].parse().unwrap();
+        let expected_nits: f32 = cols[4].parse().unwrap();
 
-        let actual = if min_lum > 0.0 {
-            bt2390_tonemap_ext(input, source, target, Some(min_lum))
+        if (offset - 0.5).abs() > 1e-5 {
+            continue;
+        }
+
+        let actual_nits = bt2390_tonemap(input_nits, content, display);
+        let rel = if expected_nits > 1e-4 {
+            (actual_nits - expected_nits).abs() / expected_nits
         } else {
-            bt2390_tonemap(input, source, target)
+            (actual_nits - expected_nits).abs()
         };
-
-        let err = (actual - expected).abs();
-        max_err = max_err.max(err);
+        max_err = max_err.max(rel);
 
         assert!(
-            err < TOLERANCE,
-            "bt2390 scene-linear mismatch: source={source}, target={target}, \
-             min_lum={min_lum}, input={input}: zentone={actual}, \
-             libplacebo={expected}, err={err}"
+            rel < PQ_TOLERANCE,
+            "curves::bt2390_tonemap mismatch: content={content}, display={display}, \
+             input={input_nits} nits: zentone={actual_nits}, \
+             libplacebo={expected_nits}, rel_err={rel}"
         );
         checked += 1;
     }
-    assert!(checked > 20, "too few scene-linear rows checked: {checked}");
-    println!("bt2390_scene_linear: checked {checked} rows, max_err={max_err:.6e}");
+    assert!(checked > 10, "too few PQ-domain rows checked: {checked}");
+    // Verify `bt2390_tonemap_ext` black-level lift matches the ITU formula.
+    let lifted = bt2390_tonemap_ext(0.0, 1000.0, 100.0, Some(0.1));
+    assert!(
+        (lifted - 0.1).abs() < 1e-3,
+        "bt2390_tonemap_ext(0.0, min=0.1) should lift black to 0.1 nits: got {lifted}"
+    );
+    println!("bt2390_tonemap PQ: checked {checked} rows, max_rel_err={max_err:.6e}");
 }
 
 // ============================================================================

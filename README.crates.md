@@ -100,7 +100,7 @@ The splitter emits raw `f32` `log2` gain; transfer decoding, primary conversion,
 | Family | Members |
 |---|---|
 | Stateless `ToneMapCurve` | `Narkowicz`, `HableFilmic`, `AcesAp1`, `Agx(AgxLook::{Default, Punchy, Golden})`, `Bt2390 { source_peak, target_peak }`, `Mobius { source_peak, knee }` (libplacebo's `mobius()`), `Clamp` |
-| ITU broadcast standards | `Bt2408Tonemapper` (BT.2408 Annex 5 PQ-domain Hermite in `Yrgb`, `MaxRgb`, or `Ictcp`), `Bt2446B`, `Bt2446C`, plus `::pipeline_managed()` descriptors. Method A lives in [`zenpixels_convert::hdr::Bt2446A`](https://lib.rs/crates/zenpixels-convert) — the canonical production-best HDR→SDR curve. |
+| ITU broadcast standards | `Bt2408Tonemapper` (ITU-R BT.2390-12 §5.4.1 / BT.2408-8 Annex 5 PQ-domain Hermite EETF in `Ictcp`, `MaxRgb`, `Yrgb`, or `Rgb`), `Bt2446B`, `Bt2446C`, plus `::pipeline_managed()` descriptors. Method A lives in [`zenpixels_convert::hdr::Bt2446A`](https://lib.rs/crates/zenpixels-convert) — the canonical production-best HDR→SDR curve. |
 | Filmic spline | `CompiledFilmicSpline` + `FilmicSplineConfig` (darktable/Blender rational spline with toe/linear/shoulder regions and per-pixel highlight desaturation) |
 | Luma curves for the splitter | `Bt2408Yrgb`, `HableFilmic`, `LumaFn`, and `Bt2446B` / `Bt2446C` / `CompiledFilmicSpline` (direct `LumaToneMap` impls) |
 

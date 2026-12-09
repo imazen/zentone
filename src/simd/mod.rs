@@ -13,51 +13,30 @@ pub(crate) mod curves;
 // Public dispatch — match on channel count, route to a magetypes _tier fn.
 // ============================================================================
 
-/// BT.2390 EETF strip kernel.
-///
-/// Bt2390 was the ONLY curve in `ToneMapCurve::map_row` without a SIMD row
-/// path — it fell through to the per-pixel scalar loop. That made it the most
-/// expensive curve in the suite (26.49us for a 3840-px row vs AgX's 14.11us)
-/// while gaining nothing from SIMD (0.99x NEON-vs-scalar), because the per-pixel
-/// kernel recomputes `ks = (1.5*target/source - 0.5).clamp(0,1)` — a divide, an
-/// FMA and a clamp — on every channel, and branches on `e1 < ks`.
-///
-/// Here `ks` and the reciprocals are hoisted (they depend only on the curve
-/// parameters) and the knee is branchless, matching the shape the other
-/// `*_row` kernels already use.
+/// ITU-R BT.2390-12 §5.4.1 per-channel PQ-domain EETF strip kernel.
 #[inline]
 pub(crate) fn bt2390_row(row: &mut [f32], ch: usize, source_peak: f32, target_peak: f32) {
-    // Identity case: clamp negatives identically to `ToneMapCurve::Bt2390::map_rgb`.
-    if source_peak <= target_peak || source_peak <= 0.0 {
+    if !source_peak.is_finite()
+        || !target_peak.is_finite()
+        || source_peak <= 0.0
+        || target_peak <= 0.0
+    {
         match ch {
-            3 => {
-                for px in row.chunks_exact_mut(3) {
-                    px[0] = px[0].max(0.0);
-                    px[1] = px[1].max(0.0);
-                    px[2] = px[2].max(0.0);
-                }
-            }
+            3 => row.fill(0.0),
             4 => {
                 for px in row.chunks_exact_mut(4) {
-                    px[0] = px[0].max(0.0);
-                    px[1] = px[1].max(0.0);
-                    px[2] = px[2].max(0.0);
+                    px[0] = 0.0;
+                    px[1] = 0.0;
+                    px[2] = 0.0;
                 }
             }
             _ => {}
         }
         return;
     }
-    let p = Bt2390Params {
-        inv_source: 1.0 / source_peak,
-        ks: (1.5 * target_peak / source_peak - 0.5).clamp(0.0, 1.0),
-        out_scale: target_peak,
-    };
-    match ch {
-        3 => incant!(bt2390_3_tier(row, &p), [v4, v3, neon, wasm128, scalar]),
-        4 => incant!(bt2390_4_tier(row, &p), [v4, v3, neon, wasm128, scalar]),
-        _ => {}
-    }
+    let tm = crate::Bt2408Tonemapper::rgb(source_peak, target_peak);
+    let params = tm.simd_params();
+    curves::bt2390_pq_row(row, ch, &params);
 }
 
 #[inline]
@@ -491,89 +470,5 @@ fn agx_4_tier(row: &mut [f32], params: Option<([f32; 3], [f32; 3], [f32; 3])>) {
         c[0] = out[0];
         c[1] = out[1];
         c[2] = out[2];
-    }
-}
-
-// ============================================================================
-// BT.2390 EETF — Hermite knee above KS, passthrough below. RGB and RGBA.
-// ============================================================================
-
-/// Loop-invariant BT.2390 terms, derived once per row from the curve params.
-pub(crate) struct Bt2390Params {
-    pub inv_source: f32,
-    pub ks: f32,
-    pub out_scale: f32,
-}
-
-/// BT.2390 EETF, vectorised, bit-identical to `curves::bt2390_tonemap`.
-///
-/// Same normalise+clamp, same Hermite basis with `p1 = 1` / `m1 = 0`, same
-/// final scale. The branch becomes a select — when `e1 < ks` the knee arm is
-/// discarded exactly as the branch discarded it (including the `ks == 1.0`
-/// case, where it is non-finite).
-///
-/// The per-channel maths is repeated in both tiers rather than factored into a
-/// helper: `Token`/`f32x8` only exist inside a `#[magetypes]` body.
-macro_rules! bt2390_body {
-    ($token:ident, $chunk:expr, $p:expr) => {{
-        let zero = f32x8::zero_t($token);
-        let one = f32x8::splat_t($token, 1.0);
-        let two = f32x8::splat_t($token, 2.0);
-        let three = f32x8::splat_t($token, 3.0);
-        let neg_two = f32x8::splat_t($token, -2.0);
-        let ks = f32x8::splat_t($token, $p.ks);
-        let one_minus_ks = f32x8::splat_t($token, 1.0 - $p.ks);
-        let inv_one_minus_ks = f32x8::splat_t($token, 1.0 / (1.0 - $p.ks));
-        let inv_source = f32x8::splat_t($token, $p.inv_source);
-        let out_scale = f32x8::splat_t($token, $p.out_scale);
-
-        let raw = f32x8::load_t($token, $chunk) * inv_source;
-        let e1 = f32x8::blend(raw.simd_gt(zero), raw, zero).min(one);
-        let t = (e1 - ks) * inv_one_minus_ks;
-        let t2 = t * t;
-        let t3 = t2 * t;
-        let a = two * t3 - three * t2 + one;
-        let b = t3 - two * t2 + t;
-        let c = neg_two * t3 + three * t2;
-        let knee = a * ks + b * one_minus_ks + c;
-        let in_knee = e1.simd_lt(ks);
-        let e2 = f32x8::blend(in_knee, e1, knee);
-        e2 * out_scale
-    }};
-}
-
-#[archmage::magetypes(define(f32x8), v4(cfg(avx512)), v3, neon, wasm128, scalar)]
-fn bt2390_3_tier(token: Token, row: &mut [f32], p: &Bt2390Params) {
-    let src_peak = 1.0 / p.inv_source;
-    let tgt_peak = p.out_scale;
-    let (chunks, tail) = f32x8::partition_slice_mut_t(token, row);
-    for chunk in chunks.iter_mut() {
-        bt2390_body!(token, chunk, p).store(chunk);
-    }
-    for v in tail.iter_mut() {
-        *v = crate::curves::bt2390_tonemap((*v * p.inv_source).clamp(0.0, 1.0), src_peak, tgt_peak)
-            * src_peak;
-    }
-}
-
-#[archmage::magetypes(define(f32x8), v4(cfg(avx512)), v3, neon, wasm128, scalar)]
-fn bt2390_4_tier(token: Token, row: &mut [f32], p: &Bt2390Params) {
-    let src_peak = 1.0 / p.inv_source;
-    let tgt_peak = p.out_scale;
-    let (chunks, tail) = f32x8::partition_slice_mut_t(token, row);
-    for chunk in chunks.iter_mut() {
-        let alphas = [chunk[3], chunk[7]];
-        bt2390_body!(token, chunk, p).store(chunk);
-        chunk[3] = alphas[0];
-        chunk[7] = alphas[1];
-    }
-    for c in tail.chunks_exact_mut(4) {
-        for v in c.iter_mut().take(3) {
-            *v = crate::curves::bt2390_tonemap(
-                (*v * p.inv_source).clamp(0.0, 1.0),
-                src_peak,
-                tgt_peak,
-            ) * src_peak;
-        }
     }
 }

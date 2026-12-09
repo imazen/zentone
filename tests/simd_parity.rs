@@ -108,6 +108,10 @@ fn bt2408_strip_simd_matches_per_pixel() {
         Bt2408Tonemapper::max_rgb(4000.0, 1000.0),
         Bt2408Tonemapper::max_rgb(1000.0, 203.0),
         Bt2408Tonemapper::ictcp(4000.0, 1000.0),
+        Bt2408Tonemapper::ictcp(1000.0, 203.0),
+        Bt2408Tonemapper::ictcp(500.0, 1000.0),
+        Bt2408Tonemapper::rgb(1000.0, 203.0),
+        Bt2408Tonemapper::new(500.0, 1000.0),
     ];
     for tm in &curves {
         check_strip_vs_per_pixel(tm, 1e-4);

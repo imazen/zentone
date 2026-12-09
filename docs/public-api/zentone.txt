@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zentone.txt 181 lines (supported surface) | zentone.features.txt 197 added (features: avx512,experimental,std) | zentone.internal.txt 20 lines (20 hidden + 0 excluded-feature)
+# files: zentone.txt 183 lines (supported surface) | zentone.features.txt 197 added (features: avx512,experimental,std) | zentone.internal.txt 20 lines (20 hidden + 0 excluded-feature)
 # arch-unique surface: (none — portable on every target)
 
 ## summary
@@ -15,19 +15,19 @@
 #   pub types (struct/enum/trait/alias)        30
 #   pub consts/statics                         10
 #   free functions                              6
-#   inherent methods                           47
+#   inherent methods                           48
 #   struct fields                              43
-#   enum variants                              30
+#   enum variants                              31
 #   trait roster entries (type × trait)        85
 #   auto-trait-complete types                  16
 #   auto-trait exceptions                       2
 #
 # per-module pub lines:
-#   (root)                          113
+#   (root)                          115
 #   curves                           22
 #   gainmap                          34
 
-## items (159 lines)
+## items (161 lines)
 
 pub mod zentone
 pub mod curves
@@ -79,6 +79,7 @@ pub AgxLook::Punchy
 #[non_exhaustive] pub enum EetfSpace
 pub EetfSpace::Ictcp
 pub EetfSpace::MaxRgb
+pub EetfSpace::Rgb
 pub EetfSpace::Yrgb
 #[non_exhaustive] pub enum Error
 pub Error::BufferTooSmall
@@ -116,6 +117,7 @@ pub fn Bt2408Tonemapper::ictcp(f32, f32) -> Self
 pub fn Bt2408Tonemapper::luma(&self) -> [f32; 3]
 pub fn Bt2408Tonemapper::max_rgb(f32, f32) -> Self
 pub fn Bt2408Tonemapper::new(f32, f32) -> Self
+pub fn Bt2408Tonemapper::rgb(f32, f32) -> Self
 pub fn Bt2408Tonemapper::space(&self) -> EetfSpace
 pub fn Bt2408Tonemapper::tonemap_nits(&self, f32) -> f32
 pub fn Bt2408Tonemapper::with_luma(f32, f32, [f32; 3]) -> Self
