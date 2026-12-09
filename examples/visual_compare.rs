@@ -262,6 +262,7 @@ fn imazen26_scenes() -> Vec<(&'static str, Vec<f32>, PathBuf)> {
 // ============================================================================
 
 fn all_tonemappers() -> Vec<(&'static str, Box<dyn ToneMap>)> {
+    let n = Nits::new_positive_or_panic;
     vec![
         ("Narkowicz", Box::new(ToneMapCurve::Narkowicz)),
         ("HableFilmic", Box::new(ToneMapCurve::HableFilmic)),
@@ -269,17 +270,22 @@ fn all_tonemappers() -> Vec<(&'static str, Box<dyn ToneMap>)> {
         ("AgxDefault", Box::new(ToneMapCurve::Agx(AgxLook::Default))),
         ("AgxPunchy", Box::new(ToneMapCurve::Agx(AgxLook::Punchy))),
         ("AgxGolden", Box::new(ToneMapCurve::Agx(AgxLook::Golden))),
-        ("Bt2408", Box::new(Bt2408Tonemapper::new(8000.0, 1000.0))),
+        ("Bt2408", Box::new(Bt2408::new(n(8000.0), n(1000.0)))),
         (
             "Bt2408_MaxRgb",
-            Box::new(Bt2408Tonemapper::max_rgb(8000.0, 1000.0)),
+            Box::new(Bt2408::max_rgb(n(8000.0), n(1000.0))),
         ),
-        // Bt2446A moved to zenpixels_convert::hdr — no longer in this roster.
-        ("Bt2446B", Box::new(Bt2446B::new(8000.0, 100.0))),
-        ("Bt2446C", Box::new(Bt2446C::new(8000.0, 100.0))),
+        (
+            "Bt2408_Ictcp",
+            Box::new(Bt2408::ictcp(n(8000.0), n(1000.0))),
+        ),
+        // Bt2446A lives in zenpixels_convert::Bt2446A (bt2446a feature).
+        ("Bt2446B", Box::new(Bt2446B::new(n(8000.0), n(100.0)))),
+        ("Bt2446C", Box::new(Bt2446C::new(n(8000.0), n(100.0)))),
+        ("Mobius", Box::new(Mobius::new(8.0, DEFAULT_MOBIUS_KNEE))),
         (
             "FilmicSpline",
-            Box::new(CompiledFilmicSpline::for_hdr_peak(10.0)),
+            Box::new(FilmicSpline::for_hdr_peak(n(2030.0))),
         ),
     ]
 }

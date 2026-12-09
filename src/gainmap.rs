@@ -1,38 +1,36 @@
 //! Luma gain-map splitter — round-trippable linear-light HDR ↔ (SDR, `log2` gain).
 //!
 //! Splits a linear-light HDR frame into an SDR base frame plus a per-pixel
-//! `log2` gain map, using the ISO 21496-1 / Adobe Gain Map / Apple Ultra HDR
-//! decode form:
+//! `log2` gain map, using the standard ISO 21496-1 / Adobe Gain Map / Apple
+//! Ultra HDR decode equation:
 //!
 //! ```text
-//! HDR_i = (SDR_i + base_offset_i) · 2^(weight · g) − alternate_offset_i
+//! HDR_i = (SDR_i + base_offset) · 2^(weight · g) − alternate_offset
 //! ```
 //!
 //! Transfer-function decoding (PQ, HLG, sRGB) and primary conversion live in
 //! [`zenpixels_convert`] and [`linear_srgb`]. This module focuses on
-//! splitting linear-light HDR rows around any monotonic [`LumaToneMap`] curve.
+//! splitting linear-light HDR strips/rows around any monotonic [`LumaToneMap`]
+//! curve so the output decodes identically under any ISO 21496-1 decoder.
 //!
-//! ## Required input descriptor
+//! ## Input coordinates
 //!
-//! Inputs are interleaved `&[f32]` rows with `channels = 3` (RGB) or `4` (RGBA,
-//! alpha passed through unchanged).
-//!
-//! - **Transfer**: linear light (decode PQ/HLG/sRGB beforehand via
-//!   `zenpixels-convert` or `linear-srgb`).
-//! - **Signal range**: full range.
-//! - **Primaries**: arbitrary, but [`SplitConfig::luma_weights`] must match
-//!   ([`LUMA_BT709`](crate::LUMA_BT709), [`LUMA_BT2020`](crate::LUMA_BT2020), or
-//!   [`LUMA_P3`](crate::LUMA_P3)).
+//! - **Transfer**: linear light (decode PQ/HLG/sRGB beforehand).
+//! - **Signal range**: full range, non-negative.
+//! - **Primaries**: declare via [`SplitConfig::with_primaries`] (default
+//!   [`Primaries::Bt2020`]).
+
+use zenpixels::Primaries;
 
 use crate::math::{exp2f, log2f};
-use crate::{Bt2408Tonemapper, Bt2446B, Bt2446C, CompiledFilmicSpline, ToneMap};
+use crate::{Bt2408, Bt2446B, Bt2446C, FilmicSpline, Mobius, ToneMap, ToneMapCurve};
 
 /// A scalar luma tone curve: `Y_HDR` (linear, ≥ 0) → `Y_SDR` (linear).
 ///
 /// # Contract
 ///
 /// - **Input**: linear-light luminance, normalized so `1.0` matches the curve's
-///   configured HDR peak (`hdr_peak_nits` for ITU curves; SDR white for
+///   configured HDR peak (`source_peak` for ITU curves; SDR white for
 ///   scene-referred curves). Always non-negative.
 /// - **Output**: linear-light SDR luminance (clamped to `[0, 1]` by the
 ///   splitter before computing gain).
@@ -43,14 +41,13 @@ pub trait LumaToneMap {
     /// Map a single linear-light luminance sample.
     fn map_luma(&self, y_hdr: f32) -> f32;
 
-    /// Linear HDR-to-SDR peak headroom (`hdr_peak_nits / sdr_peak_nits`) for
-    /// curves whose input `1.0` equals `hdr_peak_nits` rather than SDR diffuse
-    /// white.
+    /// Linear HDR-to-SDR peak headroom (`source_peak / target_peak`) for curves
+    /// whose input `1.0` equals `source_peak` rather than SDR diffuse white.
     ///
     /// ISO 21496-1 anchors both the base (SDR) and alternate (HDR) images on a
     /// **shared SDR white** (`1.0` = SDR diffuse white), so HDR highlights
-    /// carry positive `log2` gains in `[0, log2(hdr_peak / sdr_peak)]`.
-    /// Peak-normalized ITU curves ([`Bt2446B`], [`Bt2446C`], [`Bt2408Yrgb`])
+    /// carry positive `log2` gains in `[0, log2(source_peak / target_peak)]`.
+    /// Peak-normalized ITU curves ([`Bt2408`], [`Bt2446B`], [`Bt2446C`])
     /// override this so [`LumaGainMapSplitter`] rescales HDR samples into
     /// SDR-white-anchored units before computing gain and divides back on
     /// decode.
@@ -95,41 +92,16 @@ impl<T: LumaToneMap + ?Sized> LumaToneMap for alloc::boxed::Box<T> {
     }
 }
 
-/// Newtype guaranteeing a [`Bt2408Tonemapper`] is in `Yrgb` (luma) mode.
-pub struct Bt2408Yrgb(Bt2408Tonemapper);
-
-impl Bt2408Yrgb {
-    /// Construct from `content_max_nits` and `display_max_nits`. Always uses
-    /// `Yrgb` with BT.2020 luminance weights.
-    pub fn new(content_max_nits: f32, display_max_nits: f32) -> Self {
-        Self(Bt2408Tonemapper::new(content_max_nits, display_max_nits))
-    }
-
-    /// Construct with explicit luma weights. Always uses `Yrgb`.
-    pub fn with_luma(content_max_nits: f32, display_max_nits: f32, luma: [f32; 3]) -> Self {
-        Self(Bt2408Tonemapper::with_luma(
-            content_max_nits,
-            display_max_nits,
-            luma,
-        ))
-    }
-}
-
-impl LumaToneMap for Bt2408Yrgb {
+impl LumaToneMap for Bt2408 {
     #[inline]
     fn map_luma(&self, y: f32) -> f32 {
-        self.0.map_rgb([y, y, y])[0]
+        let nits = y.max(0.0) * self.source_peak().nits();
+        (self.map_nits(nits) / self.target_peak().nits()).clamp(0.0, 1.0)
     }
 
     #[inline]
     fn hdr_headroom_linear(&self) -> f32 {
-        let h = self.0.content_max_nits();
-        let d = self.0.display_max_nits();
-        if h.is_finite() && d.is_finite() && h > 0.0 && d > 0.0 {
-            (h / d).max(1.0)
-        } else {
-            1.0
-        }
+        (self.source_peak().nits() / self.target_peak().nits()).max(1.0)
     }
 }
 
@@ -141,13 +113,7 @@ impl LumaToneMap for Bt2446C {
 
     #[inline]
     fn hdr_headroom_linear(&self) -> f32 {
-        let h = self.hdr_peak_nits();
-        let d = self.sdr_peak_nits();
-        if h.is_finite() && d.is_finite() && h > 0.0 && d > 0.0 {
-            (h / d).max(1.0)
-        } else {
-            1.0
-        }
+        (self.source_peak().nits() / self.target_peak().nits()).max(1.0)
     }
 }
 
@@ -159,53 +125,25 @@ impl LumaToneMap for Bt2446B {
 
     #[inline]
     fn hdr_headroom_linear(&self) -> f32 {
-        let h = self.hdr_peak_nits();
-        let d = self.sdr_peak_nits();
-        if h.is_finite() && d.is_finite() && h > d && d > 0.0 {
-            h / d
-        } else {
-            1.0
-        }
+        (self.source_peak().nits() / self.target_peak().nits()).max(1.0)
     }
 }
 
-/// John Hable's filmic curve from GDC 2010 ("Uncharted 2") as a [`LumaToneMap`].
-///
-/// Parameter-free, monotonic on `[0, ∞)`, gentle shoulder, no luminance
-/// calibration required. Output is clamped to `[0, 1]`.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct HableFilmic;
-
-impl HableFilmic {
-    /// Construct a new instance. Equivalent to `HableFilmic::default()`.
-    pub const fn new() -> Self {
-        Self
-    }
-}
-
-#[inline(always)]
-const fn hable_partial(x: f32) -> f32 {
-    const A: f32 = 0.15;
-    const B: f32 = 0.50;
-    const C: f32 = 0.10;
-    const D: f32 = 0.20;
-    const E: f32 = 0.02;
-    const F: f32 = 0.30;
-    ((x * (A * x + C * B) + D * E) / (x * (A * x + B) + D * F)) - E / F
-}
-
-impl LumaToneMap for HableFilmic {
+impl LumaToneMap for FilmicSpline {
     #[inline]
     fn map_luma(&self, y: f32) -> f32 {
-        const EXPOSURE_BIAS: f32 = 2.0;
-        const W: f32 = 11.2;
-        const W_SCALE: f32 = 1.0 / hable_partial(W);
-        let y = y.max(0.0);
-        (hable_partial(y * EXPOSURE_BIAS) * W_SCALE).min(1.0)
+        self.map_rgb([y, y, y])[0]
     }
 }
 
-impl LumaToneMap for CompiledFilmicSpline {
+impl LumaToneMap for Mobius {
+    #[inline]
+    fn map_luma(&self, y: f32) -> f32 {
+        self.map_channel(y)
+    }
+}
+
+impl LumaToneMap for ToneMapCurve {
     #[inline]
     fn map_luma(&self, y: f32) -> f32 {
         self.map_rgb([y, y, y])[0]
@@ -214,54 +152,149 @@ impl LumaToneMap for CompiledFilmicSpline {
 
 // ----- Splitter -------------------------------------------------------------
 
-/// Splitter configuration.
-#[derive(Debug, Clone, Copy)]
+/// Validated configuration for [`LumaGainMapSplitter`].
+///
+/// Every split emitted by [`LumaGainMapSplitter`] conforms directly to the
+/// ISO 21496-1 decode equation with no private crosstalk transforms.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct SplitConfig {
-    /// RGB → Y weights. Must match the input primaries.
-    /// Default: [`LUMA_BT2020`](crate::LUMA_BT2020).
-    pub luma_weights: [f32; 3],
-    /// Offset on the base (SDR) image (`GainMapChannel.base_offset`, default `1/64`).
-    pub base_offset: f32,
-    /// Offset on the alternate (HDR) image (`GainMapChannel.alternate_offset`, default `1/64`).
-    pub alternate_offset: f32,
-    /// Sanity floor on `log2` gain (default `-4.0`).
-    pub min_log2: f32,
-    /// Sanity ceiling on `log2` gain (default `6.0`).
-    pub max_log2: f32,
-    /// Pre-desaturation (crosstalk) parameter in `[0.0, 0.33)`.
-    ///
-    /// Blends each channel toward the pixel mean in the SDR base to keep
-    /// saturated primaries inside `[0, 1]`. [`LumaGainMapSplitter::apply_row`]
-    /// and [`LumaGainMapSplitter::apply_row_weighted`] apply the inverse
-    /// crosstalk matrix when reconstructing HDR.
-    pub pre_desaturate: f32,
+    primaries: Primaries,
+    luma_weights: [f32; 3],
+    base_offset: f32,
+    alternate_offset: f32,
+    min_log2: f32,
+    max_log2: f32,
 }
 
 impl Default for SplitConfig {
+    #[inline]
     fn default() -> Self {
+        let primaries = Primaries::Bt2020;
         Self {
-            luma_weights: crate::LUMA_BT2020,
+            primaries,
+            luma_weights: primaries.luma_weights(),
             base_offset: 1.0 / 64.0,
             alternate_offset: 1.0 / 64.0,
             min_log2: -4.0,
             max_log2: 6.0,
-            pre_desaturate: 0.0,
         }
     }
 }
 
-/// Per-row statistics. Accumulate across rows; feed into gain-map metadata.
-#[derive(Debug, Clone, Copy)]
+impl SplitConfig {
+    /// Create a default configuration ([`Primaries::Bt2020`], offsets `1/64`,
+    /// `log2` gain range `[-4.0, 6.0]`).
+    #[inline]
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set the working RGB [`Primaries`] (determines RGB → Y luminance weights).
+    ///
+    /// If `primaries` has unknown luminance weights, falls back to BT.709.
+    #[inline]
+    #[must_use]
+    pub fn with_primaries(mut self, primaries: Primaries) -> Self {
+        self.primaries = primaries;
+        self.luma_weights = primaries.luma_weights();
+        self
+    }
+
+    /// Set the ISO 21496-1 `base_offset` (SDR) and `alternate_offset` (HDR).
+    ///
+    /// Non-finite or negative values are clamped to `0.0`.
+    #[inline]
+    #[must_use]
+    pub fn with_offsets(mut self, base_offset: f32, alternate_offset: f32) -> Self {
+        self.base_offset = if base_offset.is_finite() {
+            base_offset.max(0.0)
+        } else {
+            0.0
+        };
+        self.alternate_offset = if alternate_offset.is_finite() {
+            alternate_offset.max(0.0)
+        } else {
+            0.0
+        };
+        self
+    }
+
+    /// Set the `[min_log2, max_log2]` clamp range on the emitted `log2` gain.
+    ///
+    /// If `min_log2 > max_log2`, the pair is swapped so clamping never panics.
+    /// Non-finite bounds fall back to the defaults `(-4.0, 6.0)`.
+    #[inline]
+    #[must_use]
+    pub fn with_gain_bounds(mut self, min_log2: f32, max_log2: f32) -> Self {
+        let lo = if min_log2.is_finite() { min_log2 } else { -4.0 };
+        let hi = if max_log2.is_finite() { max_log2 } else { 6.0 };
+        if lo <= hi {
+            self.min_log2 = lo;
+            self.max_log2 = hi;
+        } else {
+            self.min_log2 = hi;
+            self.max_log2 = lo;
+        }
+        self
+    }
+
+    /// Configured working [`Primaries`].
+    #[inline]
+    #[must_use]
+    pub const fn primaries(&self) -> Primaries {
+        self.primaries
+    }
+
+    /// RGB → Y luminance weights derived from [`primaries()`](Self::primaries).
+    #[inline]
+    #[must_use]
+    pub const fn luma_weights(&self) -> [f32; 3] {
+        self.luma_weights
+    }
+
+    /// Base (SDR) offset (`GainMapChannel.base_offset`).
+    #[inline]
+    #[must_use]
+    pub const fn base_offset(&self) -> f32 {
+        self.base_offset
+    }
+
+    /// Alternate (HDR) offset (`GainMapChannel.alternate_offset`).
+    #[inline]
+    #[must_use]
+    pub const fn alternate_offset(&self) -> f32 {
+        self.alternate_offset
+    }
+
+    /// Lower bound on emitted `log2` gain.
+    #[inline]
+    #[must_use]
+    pub const fn min_log2(&self) -> f32 {
+        self.min_log2
+    }
+
+    /// Upper bound on emitted `log2` gain.
+    #[inline]
+    #[must_use]
+    pub const fn max_log2(&self) -> f32 {
+        self.max_log2
+    }
+}
+
+/// Per-frame / per-row gain statistics accumulated across calls to
+/// [`LumaGainMapSplitter::split_strip`] or [`LumaGainMapSplitter::split_row`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[non_exhaustive]
 pub struct SplitStats {
-    /// Smallest pre-clamp `log2` gain seen. Initialize to `f32::INFINITY`.
-    pub observed_min_log2: f32,
-    /// Largest pre-clamp `log2` gain seen. Initialize to `f32::NEG_INFINITY`.
-    pub observed_max_log2: f32,
-    /// Pixels where any SDR channel had to be clamped to `[0, 1]`.
-    pub clipped_sdr_pixels: u32,
+    observed_min_log2: f32,
+    observed_max_log2: f32,
+    clipped_sdr_pixels: u32,
 }
 
 impl Default for SplitStats {
+    #[inline]
     fn default() -> Self {
         Self {
             observed_min_log2: f32::INFINITY,
@@ -271,7 +304,31 @@ impl Default for SplitStats {
     }
 }
 
-/// Splits linear-light HDR rows into `(SDR, log2 gain)` pairs around a [`LumaToneMap`].
+impl SplitStats {
+    /// Smallest pre-clamp `log2` gain observed (`f32::INFINITY` before any pixels).
+    #[inline]
+    #[must_use]
+    pub const fn observed_min_log2(&self) -> f32 {
+        self.observed_min_log2
+    }
+
+    /// Largest pre-clamp `log2` gain observed (`f32::NEG_INFINITY` before any pixels).
+    #[inline]
+    #[must_use]
+    pub const fn observed_max_log2(&self) -> f32 {
+        self.observed_max_log2
+    }
+
+    /// Number of pixels where any SDR channel had to be clamped to `[0, 1]`.
+    #[inline]
+    #[must_use]
+    pub const fn clipped_sdr_pixels(&self) -> u32 {
+        self.clipped_sdr_pixels
+    }
+}
+
+/// Splits linear-light HDR strips/rows into `(SDR, log2 gain)` pairs around a
+/// [`LumaToneMap`].
 ///
 /// Stateless after construction. Safe to share across threads (`Sync`) when the
 /// inner curve is `Sync`.
@@ -281,24 +338,77 @@ pub struct LumaGainMapSplitter<T: LumaToneMap> {
 }
 
 impl<T: LumaToneMap> LumaGainMapSplitter<T> {
-    /// Construct from a curve and config.
+    /// Construct from a curve and validated [`SplitConfig`].
+    #[must_use]
     pub fn new(curve: T, cfg: SplitConfig) -> Self {
         Self { curve, cfg }
     }
 
     /// Borrow the configuration.
+    #[inline]
+    #[must_use]
     pub fn config(&self) -> &SplitConfig {
         &self.cfg
     }
 
     /// Borrow the curve.
+    #[inline]
+    #[must_use]
     pub fn curve(&self) -> &T {
         &self.curve
     }
 
+    /// Encode a typed RGB strip of linear-light HDR pixels into linear SDR +
+    /// per-pixel `log2` gain.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `hdr.len() != sdr_out.len()` or `hdr.len() != gain_out.len()`.
+    pub fn split_strip(
+        &self,
+        hdr: &[[f32; 3]],
+        sdr_out: &mut [[f32; 3]],
+        gain_out: &mut [f32],
+        stats: &mut SplitStats,
+    ) {
+        assert_eq!(hdr.len(), sdr_out.len(), "hdr and sdr_out length mismatch");
+        assert_eq!(
+            hdr.len(),
+            gain_out.len(),
+            "hdr and gain_out length mismatch"
+        );
+        self.split_cn::<3>(
+            hdr.as_flattened(),
+            sdr_out.as_flattened_mut(),
+            gain_out,
+            stats,
+        );
+    }
+
+    /// Decode a typed RGB strip of linear SDR + `log2` gain → linear HDR at
+    /// display headroom `weight` in `[-1.0, 1.0]` (`1.0` = full HDR).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `sdr.len() != hdr_out.len()` or `sdr.len() != gain.len()`.
+    pub fn apply_strip_weighted(
+        &self,
+        sdr: &[[f32; 3]],
+        gain: &[f32],
+        hdr_out: &mut [[f32; 3]],
+        weight: f32,
+    ) {
+        assert_eq!(sdr.len(), hdr_out.len(), "sdr and hdr_out length mismatch");
+        assert_eq!(sdr.len(), gain.len(), "sdr and gain length mismatch");
+        self.apply_cn::<3>(sdr.as_flattened(), gain, hdr_out.as_flattened_mut(), weight);
+    }
+
     /// Encode one linear-light HDR row into linear SDR + per-pixel `log2` gain.
     ///
-    /// Panics if `channels` is not 3 or 4, or if slice lengths mismatch.
+    /// # Panics
+    ///
+    /// Panics if `channels` is not 3 or 4, if `hdr.len()` is not a multiple of
+    /// `channels`, or if slice lengths mismatch.
     pub fn split_row(
         &self,
         hdr: &[f32],
@@ -344,13 +454,17 @@ impl<T: LumaToneMap> LumaGainMapSplitter<T> {
         st: &mut SplitStats,
     ) {
         debug_assert!(CN == 3 || CN == 4);
+        assert!(
+            hdr.len().is_multiple_of(CN),
+            "hdr length {} is not a multiple of {CN}",
+            hdr.len()
+        );
         assert_eq!(hdr.len(), sdr.len());
         assert_eq!(hdr.len() / CN, gain.len());
+
         let [wr, wg, wb] = self.cfg.luma_weights;
         let (b, a) = (self.cfg.base_offset, self.cfg.alternate_offset);
         let (lo, hi) = (self.cfg.min_log2, self.cfg.max_log2);
-        let alpha = self.cfg.pre_desaturate;
-        let has_ct = alpha > 0.0;
         let boost = self.curve.hdr_headroom_linear().max(1e-6);
 
         for ((h, s), gp) in hdr
@@ -362,23 +476,12 @@ impl<T: LumaToneMap> LumaGainMapSplitter<T> {
             let gc = h[1].max(0.0);
             let bl = h[2].max(0.0);
 
-            let (cr, cg, cb) = if has_ct {
-                let d = 1.0 - 2.0 * alpha;
-                (
-                    d * r + alpha * gc + alpha * bl,
-                    alpha * r + d * gc + alpha * bl,
-                    alpha * r + alpha * gc + d * bl,
-                )
-            } else {
-                (r, gc, bl)
-            };
-
-            let y_curve = wr * cr + wg * cg + wb * cb;
+            let y_curve = wr * r + wg * gc + wb * bl;
             let y_sdr = self.curve.map_luma(y_curve).clamp(0.0, 1.0);
 
-            let cr_iso = cr * boost;
-            let cg_iso = cg * boost;
-            let cb_iso = cb * boost;
+            let r_iso = r * boost;
+            let g_iso = gc * boost;
+            let b_iso = bl * boost;
             let y_hdr_iso = y_curve * boost;
 
             let num = y_hdr_iso + a;
@@ -397,9 +500,9 @@ impl<T: LumaToneMap> LumaGainMapSplitter<T> {
             let g_log2 = raw_log2.clamp(lo, hi);
             let m = exp2f(g_log2);
 
-            let s0 = (cr_iso + a) / m - b;
-            let s1 = (cg_iso + a) / m - b;
-            let s2 = (cb_iso + a) / m - b;
+            let s0 = (r_iso + a) / m - b;
+            let s1 = (g_iso + a) / m - b;
+            let s2 = (b_iso + a) / m - b;
 
             const CLIP_EPS: f32 = 1.0e-4;
             let clipped = s0 < -CLIP_EPS
@@ -424,22 +527,20 @@ impl<T: LumaToneMap> LumaGainMapSplitter<T> {
     #[inline]
     fn apply_cn<const CN: usize>(&self, sdr: &[f32], gain: &[f32], hdr: &mut [f32], weight: f32) {
         debug_assert!(CN == 3 || CN == 4);
+        assert!(
+            sdr.len().is_multiple_of(CN),
+            "sdr length {} is not a multiple of {CN}",
+            sdr.len()
+        );
         assert_eq!(sdr.len(), hdr.len());
         assert_eq!(sdr.len() / CN, gain.len());
+
         let (b, a) = (self.cfg.base_offset, self.cfg.alternate_offset);
         let w = if weight.is_finite() {
             weight.clamp(-1.0, 1.0)
         } else {
             1.0
         };
-        let alpha = self.cfg.pre_desaturate;
-        let has_inv_ct = alpha > 0.0 && (1.0 - 3.0 * alpha).abs() >= 1e-6;
-        let inv_a = if has_inv_ct {
-            -alpha / (1.0 - 3.0 * alpha)
-        } else {
-            0.0
-        };
-        let id = 1.0 - 2.0 * inv_a;
         let inv_boost = 1.0 / self.curve.hdr_headroom_linear().max(1e-6);
 
         for ((s, &g), h) in sdr
@@ -448,18 +549,9 @@ impl<T: LumaToneMap> LumaGainMapSplitter<T> {
             .zip(hdr.chunks_exact_mut(CN))
         {
             let m = exp2f(g * w);
-            let d0 = (s[0] + b) * m - a;
-            let d1 = (s[1] + b) * m - a;
-            let d2 = (s[2] + b) * m - a;
-            let (r_iso, g_iso, b_iso) = if has_inv_ct {
-                (
-                    id * d0 + inv_a * d1 + inv_a * d2,
-                    inv_a * d0 + id * d1 + inv_a * d2,
-                    inv_a * d0 + inv_a * d1 + id * d2,
-                )
-            } else {
-                (d0, d1, d2)
-            };
+            let r_iso = (s[0] + b) * m - a;
+            let g_iso = (s[1] + b) * m - a;
+            let b_iso = (s[2] + b) * m - a;
             h[0] = (r_iso * inv_boost).max(0.0);
             h[1] = (g_iso * inv_boost).max(0.0);
             h[2] = (b_iso * inv_boost).max(0.0);
@@ -473,9 +565,14 @@ impl<T: LumaToneMap> LumaGainMapSplitter<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{FilmicSplineConfig, LUMA_BT709, LUMA_BT2020};
+    use crate::FilmicSplineConfig;
     use alloc::vec;
     use alloc::vec::Vec;
+    use zenpixels::Nits;
+
+    fn nits(v: f32) -> Nits {
+        Nits::new_positive_or_panic(v)
+    }
 
     fn assert_luma_curve_well_behaved(curve: &dyn LumaToneMap, max_y: f32, name: &str) {
         let y0 = curve.map_luma(0.0);
@@ -498,14 +595,15 @@ mod tests {
 
     #[test]
     fn all_luma_curves_well_behaved() {
-        assert_luma_curve_well_behaved(&Bt2446C::new(1000.0, 100.0), 1.0, "Bt2446C");
-        assert_luma_curve_well_behaved(&Bt2446B::new(1000.0, 100.0), 1.0, "Bt2446B");
-        assert_luma_curve_well_behaved(&Bt2408Yrgb::new(4000.0, 1000.0), 1.0, "Bt2408Yrgb");
-        assert_luma_curve_well_behaved(&HableFilmic::new(), 10.0, "HableFilmic");
+        assert_luma_curve_well_behaved(&Bt2446C::new(nits(1000.0), nits(100.0)), 1.0, "Bt2446C");
+        assert_luma_curve_well_behaved(&Bt2446B::new(nits(1000.0), nits(100.0)), 1.0, "Bt2446B");
+        assert_luma_curve_well_behaved(&Bt2408::new(nits(4000.0), nits(1000.0)), 1.0, "Bt2408");
+        assert_luma_curve_well_behaved(&ToneMapCurve::HableFilmic, 10.0, "HableFilmic");
+        assert_luma_curve_well_behaved(&Mobius::new(10.0, 0.30), 10.0, "Mobius");
         assert_luma_curve_well_behaved(
-            &CompiledFilmicSpline::new(&FilmicSplineConfig::default()),
+            &FilmicSpline::new(&FilmicSplineConfig::default()),
             10.0,
-            "CompiledFilmicSpline",
+            "FilmicSpline",
         );
     }
 
@@ -525,32 +623,33 @@ mod tests {
 
     #[test]
     fn round_trip_qualifying_curves_grayscale_exact() {
-        let cfg = SplitConfig {
-            luma_weights: LUMA_BT2020,
-            max_log2: 10.0,
-            ..Default::default()
-        };
+        let cfg = SplitConfig::new()
+            .with_primaries(Primaries::Bt2020)
+            .with_gain_bounds(-4.0, 10.0);
         let hdr = synth_grayscale_hdr_row(16, 3, 1.5);
         let curves: Vec<(alloc::boxed::Box<dyn LumaToneMap>, &'static str)> = vec![
             (
-                alloc::boxed::Box::new(Bt2446C::new(1000.0, 100.0)),
+                alloc::boxed::Box::new(Bt2446C::new(nits(1000.0), nits(100.0))),
                 "Bt2446C",
             ),
             (
-                alloc::boxed::Box::new(Bt2446B::new(1000.0, 100.0)),
+                alloc::boxed::Box::new(Bt2446B::new(nits(1000.0), nits(100.0))),
                 "Bt2446B",
             ),
             (
-                alloc::boxed::Box::new(Bt2408Yrgb::with_luma(4000.0, 1000.0, LUMA_BT2020)),
-                "Bt2408Yrgb",
+                alloc::boxed::Box::new(
+                    Bt2408::new(nits(4000.0), nits(1000.0)).with_primaries(Primaries::Bt2020),
+                ),
+                "Bt2408",
             ),
-            (alloc::boxed::Box::new(HableFilmic::new()), "HableFilmic"),
+            (alloc::boxed::Box::new(ToneMapCurve::HableFilmic), "Hable"),
+            (alloc::boxed::Box::new(Mobius::new(10.0, 0.30)), "Mobius"),
             (
-                alloc::boxed::Box::new(CompiledFilmicSpline::with_luma(
-                    &FilmicSplineConfig::default(),
-                    LUMA_BT2020,
-                )),
-                "CompiledFilmicSpline",
+                alloc::boxed::Box::new(
+                    FilmicSpline::new(&FilmicSplineConfig::default())
+                        .with_primaries(Primaries::Bt2020),
+                ),
+                "FilmicSpline",
             ),
         ];
         for (curve, name) in curves {
@@ -561,7 +660,7 @@ mod tests {
             let mut stats = SplitStats::default();
             split.split_row(&hdr, &mut sdr, &mut gain, 3, &mut stats);
             split.apply_row(&sdr, &gain, &mut rec, 3);
-            assert_eq!(stats.clipped_sdr_pixels, 0, "{name}: clipped grayscale");
+            assert_eq!(stats.clipped_sdr_pixels(), 0, "{name}: clipped grayscale");
             for (i, (a, b)) in hdr.iter().zip(&rec).enumerate() {
                 assert!((a - b).abs() < 1e-4, "{name}: drift at [{i}]: {a} vs {b}");
             }
@@ -569,8 +668,45 @@ mod tests {
     }
 
     #[test]
+    fn split_strip_matches_split_row_bit_exact() {
+        let split = LumaGainMapSplitter::new(
+            Bt2408::new(nits(1000.0), nits(203.0)),
+            SplitConfig::default(),
+        );
+        let hdr_strip = [[0.05_f32, 0.1, 0.12], [0.35, 0.4, 0.35], [1.0, 1.0, 1.0]];
+        let mut sdr_strip = [[0.0_f32; 3]; 3];
+        let mut gain_strip = [0.0_f32; 3];
+        let mut st_strip = SplitStats::default();
+        split.split_strip(&hdr_strip, &mut sdr_strip, &mut gain_strip, &mut st_strip);
+
+        let mut sdr_row = [0.0_f32; 9];
+        let mut gain_row = [0.0_f32; 3];
+        let mut st_row = SplitStats::default();
+        split.split_row(
+            hdr_strip.as_flattened(),
+            &mut sdr_row,
+            &mut gain_row,
+            3,
+            &mut st_row,
+        );
+
+        assert_eq!(sdr_strip.as_flattened(), &sdr_row);
+        assert_eq!(gain_strip, gain_row);
+        assert_eq!(st_strip, st_row);
+
+        let mut rec = [[0.0_f32; 3]; 3];
+        split.apply_strip_weighted(&sdr_strip, &gain_strip, &mut rec, 1.0);
+        for (a, b) in hdr_strip.as_flattened().iter().zip(rec.as_flattened()) {
+            assert!((a - b).abs() < 1e-4);
+        }
+    }
+
+    #[test]
     fn bt2446c_emits_positive_iso21496_gains() {
-        let split = LumaGainMapSplitter::new(Bt2446C::new(1000.0, 100.0), SplitConfig::default());
+        let split = LumaGainMapSplitter::new(
+            Bt2446C::new(nits(1000.0), nits(100.0)),
+            SplitConfig::default(),
+        );
         let hdr = vec![0.05, 0.05, 0.05, 0.203, 0.203, 0.203, 1.0, 1.0, 1.0];
         let mut sdr = vec![0.0; hdr.len()];
         let mut gain = vec![0.0; 3];
@@ -582,45 +718,24 @@ mod tests {
     }
 
     #[test]
-    fn pre_desaturation_prevents_clipping_and_round_trips_chromatic() {
-        let hdr = vec![0.05_f32, 0.25, 0.05];
-        let no_desat = LumaGainMapSplitter::new(
-            Bt2446C::new(1000.0, 100.0),
-            SplitConfig {
-                pre_desaturate: 0.0,
-                ..Default::default()
-            },
-        );
-        let with_desat = LumaGainMapSplitter::new(
-            Bt2446C::new(1000.0, 100.0),
-            SplitConfig {
-                pre_desaturate: 0.20,
-                ..Default::default()
-            },
-        );
-        let mut sdr_a = [0.0; 3];
-        let mut gain_a = [0.0; 1];
-        let mut stats_a = SplitStats::default();
-        no_desat.split_row(&hdr, &mut sdr_a, &mut gain_a, 3, &mut stats_a);
-
-        let mut sdr_b = [0.0; 3];
-        let mut gain_b = [0.0; 1];
-        let mut stats_b = SplitStats::default();
-        with_desat.split_row(&hdr, &mut sdr_b, &mut gain_b, 3, &mut stats_b);
-
-        assert_eq!(stats_a.clipped_sdr_pixels, 1);
-        assert_eq!(stats_b.clipped_sdr_pixels, 0);
-
-        let mut rec = [0.0; 3];
-        with_desat.apply_row(&sdr_b, &gain_b, &mut rec, 3);
-        for c in 0..3 {
-            assert!((rec[c] - hdr[c]).abs() < 1e-4);
-        }
+    fn inverted_gain_bounds_sanitized_no_panic() {
+        let cfg = SplitConfig::new().with_gain_bounds(6.0, -4.0);
+        assert_eq!(cfg.min_log2(), -4.0);
+        assert_eq!(cfg.max_log2(), 6.0);
+        let split = LumaGainMapSplitter::new(Bt2446C::new(nits(1000.0), nits(100.0)), cfg);
+        let mut sdr = [[0.0_f32; 3]; 1];
+        let mut gain = [0.0_f32; 1];
+        let mut stats = SplitStats::default();
+        split.split_strip(&[[0.5, 0.5, 0.5]], &mut sdr, &mut gain, &mut stats);
+        assert!(gain[0].is_finite());
     }
 
     #[test]
     fn apply_row_weighted_interpolates_headroom() {
-        let split = LumaGainMapSplitter::new(Bt2446C::new(1000.0, 100.0), SplitConfig::default());
+        let split = LumaGainMapSplitter::new(
+            Bt2446C::new(nits(1000.0), nits(100.0)),
+            SplitConfig::default(),
+        );
         let hdr = vec![1.0_f32, 1.0, 1.0];
         let mut sdr = [0.0; 3];
         let mut gain = [0.0; 1];
@@ -642,13 +757,10 @@ mod tests {
     #[test]
     fn rgba_alpha_passthrough_and_zero_offset_safe() {
         let split = LumaGainMapSplitter::new(
-            Bt2446C::new(1000.0, 100.0),
-            SplitConfig {
-                luma_weights: LUMA_BT709,
-                base_offset: 0.0,
-                alternate_offset: 0.0,
-                ..Default::default()
-            },
+            Bt2446C::new(nits(1000.0), nits(100.0)),
+            SplitConfig::new()
+                .with_primaries(Primaries::Bt709)
+                .with_offsets(0.0, 0.0),
         );
         let hdr = synth_grayscale_hdr_row(4, 4, 0.6);
         let mut sdr = vec![0.0; hdr.len()];
@@ -667,7 +779,10 @@ mod tests {
     #[test]
     #[should_panic(expected = "channels must be 3 or 4")]
     fn bad_channel_count_panics() {
-        let split = LumaGainMapSplitter::new(Bt2446C::new(1000.0, 100.0), SplitConfig::default());
+        let split = LumaGainMapSplitter::new(
+            Bt2446C::new(nits(1000.0), nits(100.0)),
+            SplitConfig::default(),
+        );
         let mut sdr = [0.0_f32; 12];
         let mut gain = [0.0_f32; 6];
         let mut stats = SplitStats::default();

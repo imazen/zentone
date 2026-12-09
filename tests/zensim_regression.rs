@@ -103,6 +103,10 @@ struct NamedTm {
     tm: Box<dyn ToneMap>,
 }
 
+fn nits(v: f32) -> Nits {
+    Nits::new_positive_or_panic(v)
+}
+
 fn all_tonemappers() -> Vec<NamedTm> {
     vec![
         NamedTm {
@@ -123,23 +127,23 @@ fn all_tonemappers() -> Vec<NamedTm> {
         },
         NamedTm {
             name: "Bt2408_YRGB",
-            tm: Box::new(Bt2408Tonemapper::new(4000.0, 1000.0)),
+            tm: Box::new(Bt2408::new(nits(4000.0), nits(1000.0))),
         },
         NamedTm {
             name: "Bt2408_maxRGB",
-            tm: Box::new(Bt2408Tonemapper::max_rgb(4000.0, 1000.0)),
+            tm: Box::new(Bt2408::max_rgb(nits(4000.0), nits(1000.0))),
         },
         NamedTm {
             name: "FilmicSpline",
-            tm: Box::new(CompiledFilmicSpline::new(&FilmicSplineConfig::default())),
+            tm: Box::new(FilmicSpline::new(&FilmicSplineConfig::default())),
         },
         NamedTm {
             name: "Bt2446B",
-            tm: Box::new(Bt2446B::new(1000.0, 100.0)),
+            tm: Box::new(Bt2446B::new(nits(1000.0), nits(100.0))),
         },
         NamedTm {
             name: "Bt2446C",
-            tm: Box::new(Bt2446C::new(1000.0, 100.0)),
+            tm: Box::new(Bt2446C::new(nits(1000.0), nits(100.0))),
         },
     ]
 }

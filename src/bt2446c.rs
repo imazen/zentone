@@ -1,294 +1,207 @@
 //! BT.2446 Method C — parametric tone mapper with exact mathematical inverse.
 //!
-//! ITU-R BT.2446-1 §6. Designed for skin-tone preservation with a
-//! piecewise linear+log curve adjustable by 4 parameters (k1-k4).
-//!
-//! Key feature: the ITMO is the exact algebraic inverse of the TMO
-//! (when the optional chroma correction is excluded), giving perfect
-//! round-trip. This makes it a strong detection target for
-//! `AdaptiveTonemapper::detect_standard`.
-//!
-//! The default parameters (k1=0.83802, k2=15.09968, k3=0.74204,
-//! k4=78.99439) are derived from BT.2408 Annex 4 skin tone analysis
-//! with HDR Reference White mapping to 96% SDR.
+//! ITU-R BT.2446-1 §6. Designed for skin-tone preservation with a piecewise
+//! linear+log curve parameterized by `(k1, k3)` (with `k2`, `k4`, and `Y_ip`
+//! derived from §6.1.4 equations 6–8).
 //!
 //! Reference: ITU-R BT.2446-1 (03/2021) §6.
 
+use zenpixels::Nits;
+
 use crate::ToneMap;
 
-/// PQ peak luminance (10 000 nits) — used as the input ceiling so that
-/// `f32::MAX` inputs cannot drive the log branch to infinity.
+/// PQ peak luminance (10 000 nits) — input ceiling so `f32::MAX` inputs cannot
+/// drive the log branch to infinity.
 const NITS_CEIL: f32 = 10_000.0;
+
+/// ITU-R BT.2446-1 §6.1.4 reference SDR display peak (100 cd/m²) that the
+/// spec's `k1..k4` constants are calibrated against.
+const SPEC_SDR_REF_NITS: f32 = 100.0;
 
 /// Maximum linear SDR output per ITU-R BT.2446-1 Table 1: `109%` non-linear
 /// BT.1886 signal corresponds to `1.09^2.4 ≈ 1.22971` linear (`~123 cd/m²` on
-/// a 100-nit SDR display), preserving the full `561..1000 cd/m²` highlight
+/// a 100-nit SDR display), preserving full `561..1000 cd/m²` highlight
 /// gradation without flat-clipping.
 pub(crate) const BT2446C_MAX_LINEAR: f32 = 1.229_71;
 
 /// BT.2446 Method C tonemapper.
 ///
-/// Operates on linear-light RGB. Input: `1.0 = hdr_peak_nits`.
-/// Output: `1.0 = sdr_peak_nits` (allows super-whites up to 1.09).
+/// Operates on linear-light BT.2020 RGB.
+/// - Input: content-normalized (`1.0 = source_peak`).
+/// - Output: SDR display-normalized (`1.0 = target_peak`, allowing BT.2446-1
+///   Table 1 super-whites up to `1.09^2.4 ≈ 1.23` linear).
 ///
-/// The tone curve (per ITU-R BT.2446-1 §6.1.4, equation 5), with
-/// luminance in nits, is:
-///
-/// ```text
-/// Y_SDR = k1 * Y_HDR                                       for Y_HDR <  Y_ip
-/// Y_SDR = k2 * ln(Y_HDR / Y_ip - k3) + k4                  for Y_HDR >= Y_ip
-/// ```
-///
-/// where the inflection point `Y_ip = 58.5 / k1` (eq. 6, knee at 80 % SDR =
-/// 58.5 nits on a 100-nit display), `k2 = k1 * (1 - k3) * Y_ip` (eq. 7), and
-/// `k4 = k1 * Y_ip - k2 * ln(1 - k3)` (eq. 8). The default constants
-/// (k1=0.83802, k2=15.09968, k3=0.74204, k4=78.99439) come from §6.1.4
-/// eq. (10) — derived for the BT.2408 Annex-4 skin-tone relationship
-/// with 75 %-HLG HDR Reference White mapping to 96 % SDR, assuming a
-/// 1000-nit HDR / 100-nit SDR system.
-///
-/// # When to pick this
-///
-/// Pick when you need an **invertible** tone curve — the inverse is exact
-/// modulo the optional crosstalk, so HDR → SDR → HDR round-trips with no
-/// quantization error. This makes Method C the natural target for
-/// gain-map workflows ([`LumaGainMapSplitter`](crate::LumaGainMapSplitter))
-/// and for curve detection (`experimental::detect::detect_standard`).
-/// Default parameters are tuned for skin-tone preservation per BT.2408
-/// Annex 4.
-///
-/// Reference: ITU-R BT.2446-1 §6 (03/2021).
+/// The tone curve (ITU-R BT.2446-1 §6.1.4 eq. 5) operates in absolute nits on
+/// the 100-nit SDR reference scale, and output is normalized by that 100-nit
+/// reference (`Y_SDR / 100.0`) so any configured target display peak (e.g.
+/// 100 nits broadcast or 203 nits modern SDR) reaches full SDR white rather
+/// than dimming.
 ///
 /// # Examples
 ///
 /// ```
+/// use zenpixels::Nits;
 /// use zentone::{Bt2446C, ToneMap};
 ///
-/// // 1000 cd/m² HDR content → 100 cd/m² SDR.
-/// let curve = Bt2446C::new(1000.0, 100.0);
-/// let sdr = curve.map_rgb([2.0, 1.0, 0.5]);
+/// let curve = Bt2446C::new(
+///     Nits::new_positive_or_panic(1000.0),
+///     Nits::new_positive_or_panic(100.0),
+/// );
+/// let sdr = curve.map_rgb([0.5, 0.5, 0.5]);
 /// assert!(sdr.iter().all(|&c| c.is_finite() && c >= 0.0));
 ///
-/// // Round-trip on luminance is exact (luminance argument is in nits).
-/// let y_hdr_nits = 600.0;
-/// let y_sdr_nits = curve.tone_curve(y_hdr_nits);
-/// let back_nits = curve.inverse_tone_curve(y_sdr_nits);
-/// assert!((back_nits - y_hdr_nits).abs() < 1e-2);
+/// // Exact luminance round-trip in nits:
+/// let y_sdr = curve.map_nits(600.0);
+/// let back = curve.unmap_nits(y_sdr);
+/// assert!((back - 600.0).abs() < 1e-2);
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub struct Bt2446C {
     k1: f32,
     k2: f32,
     k3: f32,
     k4: f32,
-    /// Inflection point in nits — `Y_HDR,ip = 58.5 / k1` (eq. 6).
     y_ip: f32,
-    /// Scaling factor that takes normalized-to-hdr-peak input into nits.
-    hdr_peak_nits: f32,
-    /// Scaling factor that takes tone-curve output (nits) into
-    /// normalized-to-sdr-peak output.
-    sdr_peak_nits: f32,
-    alpha: f32, // crosstalk parameter
+    source_peak: Nits,
+    target_peak: Nits,
+    alpha: f32,
 }
 
 impl Bt2446C {
-    /// Create with the default BT.2446 §6 parameters.
-    ///
-    /// `hdr_peak_nits`: typically 1000.
-    /// `sdr_peak_nits`: typically 100 (or 120 for Method C's super-whites).
-    pub fn new(hdr_peak_nits: f32, sdr_peak_nits: f32) -> Self {
-        Self::with_params(
-            hdr_peak_nits,
-            sdr_peak_nits,
-            0.83802,
-            15.09968,
-            0.74204,
-            78.99439,
-            0.0,
-        )
-    }
-
-    /// Create with custom k1-k4 parameters and crosstalk alpha.
-    ///
-    /// `alpha`: crosstalk parameter in [0, 0.33]. Controls pre-desaturation
-    /// to prevent hue shifts from clipping. 0 = no desaturation.
-    pub fn with_params(
-        hdr_peak_nits: f32,
-        sdr_peak_nits: f32,
-        k1: f32,
-        k2: f32,
-        k3: f32,
-        k4: f32,
-        alpha: f32,
-    ) -> Self {
-        // Per ITU-R BT.2446-1 §6.1.4 eq. (6): Y_HDR,ip = 58.5 / k1.
-        // (80 % SDR = 58.5 nits on a 100-nit SDR display, mapped back
-        // through the linear-branch gain k1.)
-        let y_ip = 58.5 / k1;
+    /// Create with the ITU-R BT.2446-1 §6.1.4 eq. (10) skin-tone default
+    /// parameters (`k1 = 0.83802`, `k3 = 0.74204`, crosstalk `alpha = 0.0`).
+    #[must_use]
+    pub fn new(source_peak: Nits, target_peak: Nits) -> Self {
         Self {
-            k1,
-            k2,
-            k3,
-            k4,
-            y_ip,
-            hdr_peak_nits,
-            sdr_peak_nits,
-            alpha,
+            k1: 0.83802,
+            k2: 15.09968,
+            k3: 0.74204,
+            k4: 78.99439,
+            y_ip: 58.5 / 0.83802,
+            source_peak,
+            target_peak,
+            alpha: 0.0,
         }
     }
 
-    /// Configured HDR peak luminance in nits (`1.0` in input coordinates).
-    #[inline]
-    pub fn hdr_peak_nits(&self) -> f32 {
-        self.hdr_peak_nits
-    }
-
-    /// Configured SDR target peak luminance in nits (`1.0` in output coordinates).
-    #[inline]
-    pub fn sdr_peak_nits(&self) -> f32 {
-        self.sdr_peak_nits
-    }
-
-    /// Apply the crosstalk matrix (pre-desaturation).
-    #[inline]
-    fn crosstalk(&self, rgb: [f32; 3]) -> [f32; 3] {
-        if self.alpha <= 0.0 {
-            return rgb;
-        }
-        let a = self.alpha;
-        let d = 1.0 - 2.0 * a;
-        [
-            d * rgb[0] + a * rgb[1] + a * rgb[2],
-            a * rgb[0] + d * rgb[1] + a * rgb[2],
-            a * rgb[0] + a * rgb[1] + d * rgb[2],
-        ]
-    }
-
-    /// Inverse crosstalk matrix.
-    #[inline]
-    fn inv_crosstalk(&self, rgb: [f32; 3]) -> [f32; 3] {
-        if self.alpha <= 0.0 {
-            return rgb;
-        }
-        // The 3×3 crosstalk matrix with parameter α has inverse with
-        // parameter −α/(1−3α) when 3α ≠ 1. Guard the α = 1/3 singularity.
-        let a = self.alpha;
-        let denom = 1.0 - 3.0 * a;
-        if denom.abs() < 1e-6 {
-            return rgb;
-        }
-        let inv_a = -a / denom;
-        let d = 1.0 - 2.0 * inv_a;
-        [
-            d * rgb[0] + inv_a * rgb[1] + inv_a * rgb[2],
-            inv_a * rgb[0] + d * rgb[1] + inv_a * rgb[2],
-            inv_a * rgb[0] + inv_a * rgb[1] + d * rgb[2],
-        ]
-    }
-
-    /// The piecewise tone curve from ITU-R BT.2446-1 §6.1.4 eq. (5).
+    /// Customize `(k1, k3)` per ITU-R BT.2446-1 §6.1.4 equations (6)–(8),
+    /// deriving `Y_ip = 58.5 / k1`, `k2 = k1 * (1 - k3) * Y_ip`, and
+    /// `k4 = k1 * Y_ip - k2 * ln(1 - k3)` for exact `C¹` continuity.
     ///
-    /// Input and output are luminance in **nits** (cd/m²). The default
-    /// constants are calibrated for `Y_HDR ∈ [0, 1000]` → `Y_SDR ∈ [0, ≈118]`,
-    /// with `Y_HDR,ip ≈ 69.81 nits` (eq. 6). C0-continuous (and C1-continuous
-    /// per eq. (7)) at `Y_HDR,ip`.
-    #[inline]
-    pub fn tone_curve(&self, y_hdr_nits: f32) -> f32 {
-        if y_hdr_nits < self.y_ip {
-            self.k1 * y_hdr_nits
+    /// `k1` is clamped to `[0.1, 10.0]` and `k3` to `[0.0, 0.99]`.
+    #[must_use]
+    pub fn with_k1_k3(mut self, k1: f32, k3: f32) -> Self {
+        let k1 = if k1.is_finite() {
+            k1.clamp(0.1, 10.0)
         } else {
-            // Spec eq. (5): k2 * ln(Y_HDR/Y_ip - k3) + k4.
-            // Guard the log argument: at Y = Y_ip we have (1 - k3) ≈ 0.258 > 0,
-            // so the guard only fires under pathological inputs (e.g. inverse
-            // round-tripping outside the SDR codomain).
-            let arg = (y_hdr_nits / self.y_ip - self.k3).max(f32::MIN_POSITIVE);
+            0.83802
+        };
+        let k3 = if k3.is_finite() {
+            k3.clamp(0.0, 0.99)
+        } else {
+            0.74204
+        };
+        let y_ip = 58.5 / k1;
+        let one_minus_k3 = 1.0 - k3;
+        let k2 = k1 * one_minus_k3 * y_ip;
+        let k4 = k1 * y_ip - k2 * libm::logf(one_minus_k3);
+        self.k1 = k1;
+        self.k2 = k2;
+        self.k3 = k3;
+        self.k4 = k4;
+        self.y_ip = y_ip;
+        self
+    }
+
+    /// Set pre-desaturation crosstalk parameter `alpha` in `[0.0, 0.33]`
+    /// (clamped safely below the `1/3` singularity).
+    #[inline]
+    #[must_use]
+    pub fn with_crosstalk(mut self, alpha: f32) -> Self {
+        self.alpha = if alpha.is_finite() {
+            alpha.clamp(0.0, 0.33)
+        } else {
+            0.0
+        };
+        self
+    }
+
+    /// Configured source HDR peak luminance (`1.0` in input coordinates).
+    #[inline]
+    #[must_use]
+    pub const fn source_peak(&self) -> Nits {
+        self.source_peak
+    }
+
+    /// Configured target SDR peak luminance (`1.0` in output coordinates).
+    #[inline]
+    #[must_use]
+    pub const fn target_peak(&self) -> Nits {
+        self.target_peak
+    }
+
+    /// Configured crosstalk parameter `alpha`.
+    #[inline]
+    #[must_use]
+    pub const fn crosstalk_alpha(&self) -> f32 {
+        self.alpha
+    }
+
+    /// Forward luminance tone curve: `Y_HDR` (nits) → `Y_SDR` (nits on the
+    /// 100-nit ITU-R BT.2446-1 reference scale).
+    #[inline]
+    #[must_use]
+    pub fn map_nits(&self, y_hdr_nits: f32) -> f32 {
+        if y_hdr_nits.is_nan() || y_hdr_nits <= 0.0 {
+            return 0.0;
+        }
+        let y_clamped = y_hdr_nits.min(NITS_CEIL);
+        if y_clamped < self.y_ip {
+            self.k1 * y_clamped
+        } else {
+            let arg = (y_clamped / self.y_ip - self.k3).max(1e-10);
             self.k2 * libm::logf(arg) + self.k4
         }
     }
 
-    /// Exact algebraic inverse of [`tone_curve`](Self::tone_curve).
-    ///
-    /// Argument and return value are luminance in nits.
+    /// Exact algebraic inverse of [`map_nits`](Self::map_nits):
+    /// `Y_SDR` (100-nit reference nits) → `Y_HDR` (nits).
     #[inline]
-    pub fn inverse_tone_curve(&self, y_sdr_nits: f32) -> f32 {
-        // The linear branch covers Y_HDR ∈ [0, Y_ip), Y_SDR ∈ [0, k1 * Y_ip).
-        let threshold = self.k1 * self.y_ip;
-        if y_sdr_nits < threshold {
+    #[must_use]
+    pub fn unmap_nits(&self, y_sdr_nits: f32) -> f32 {
+        if y_sdr_nits.is_nan() || y_sdr_nits <= 0.0 {
+            return 0.0;
+        }
+        let y_sdr_ip = self.k1 * self.y_ip;
+        if y_sdr_nits < y_sdr_ip {
             y_sdr_nits / self.k1
         } else {
-            // Inverse of eq. (5) for the log branch:
-            //   Y_SDR = k2 ln(Y_HDR/Y_ip - k3) + k4
-            //     ⇒  Y_HDR = Y_ip * (exp((Y_SDR - k4)/k2) + k3)
-            self.y_ip * (libm::expf((y_sdr_nits - self.k4) / self.k2) + self.k3)
+            let exp_val = libm::expf((y_sdr_nits - self.k4) / self.k2);
+            self.y_ip * (exp_val + self.k3)
         }
     }
 }
 
 impl ToneMap for Bt2446C {
+    #[inline]
     fn map_rgb(&self, rgb: [f32; 3]) -> [f32; 3] {
-        // Per spec: take normalized-to-hdr-peak input into absolute nits,
-        // run the curve, then back to normalized-to-sdr-peak output.
-        // Clamp absolute luminance to NITS_CEIL (10 000 — the PQ peak)
-        // so brute-force `f32::MAX` inputs can't take the log argument
-        // to infinity and produce NaN through the inf/inf ratio.
-        let to_nits = self.hdr_peak_nits;
-        let inv_sdr = 1.0 / self.sdr_peak_nits;
-        let rgb_nits = [
-            (rgb[0].max(0.0) * to_nits).min(NITS_CEIL),
-            (rgb[1].max(0.0) * to_nits).min(NITS_CEIL),
-            (rgb[2].max(0.0) * to_nits).min(NITS_CEIL),
-        ];
-
-        // §6.1.2: Crosstalk (pre-desaturation).
-        let ct = self.crosstalk(rgb_nits);
-
-        // §6.1.3: BT.2020 → Y. The luminance weights match the spec's
-        // BT.2020→XYZ row 2.
-        let y = 0.2627 * ct[0] + 0.6780 * ct[1] + 0.0593 * ct[2];
-        if y <= 0.0 {
-            return [0.0, 0.0, 0.0];
-        }
-
-        // §6.1.4: Tone map Y in nits.
-        let y_sdr = self.tone_curve(y);
-
-        // §6.1.5: Scaling RGB by Y_SDR/Y_HDR is algebraically equivalent
-        // to scaling Y in xyY while holding (x, y) fixed (both R, G, B and
-        // therefore X, Y, Z scale by the same factor, leaving the
-        // chromaticity coordinates invariant). This saves an explicit
-        // BT.2020↔XYZ round-trip without changing the result.
-        let ratio = y_sdr / y;
-        let sdr_nits = [ct[0] * ratio, ct[1] * ratio, ct[2] * ratio];
-
-        // §6.1.6: Inverse crosstalk.
-        let sdr = self.inv_crosstalk(sdr_nits);
-
-        // §6.1.4 / Table 1 allows up to 109% non-linear BT.1886 super-white
-        // (`1.09^2.4 ≈ 1.2297` linear, ~123 cd/m² at 100-nit SDR), preserving
-        // highlight gradation up through 1000 cd/m² (~118.4 cd/m² = 1.184 linear).
-        [
-            (sdr[0] * inv_sdr).clamp(0.0, BT2446C_MAX_LINEAR),
-            (sdr[1] * inv_sdr).clamp(0.0, BT2446C_MAX_LINEAR),
-            (sdr[2] * inv_sdr).clamp(0.0, BT2446C_MAX_LINEAR),
-        ]
+        let mut px = [rgb];
+        self.map_strip(&mut px);
+        px[0]
     }
 
-    fn map_row(&self, row: &mut [f32], channels: u8) {
-        crate::tone_map::map_row_via_strip_simd(self, row, channels);
-    }
-
-    fn map_strip_simd(&self, strip: &mut [[f32; 3]]) {
+    fn map_strip(&self, strip: &mut [[f32; 3]]) {
         archmage::incant!(
             crate::simd::curves::bt2446c_tier(
                 strip,
+                self.source_peak.nits(),
+                SPEC_SDR_REF_NITS,
                 self.k1,
                 self.k2,
                 self.k3,
                 self.k4,
                 self.y_ip,
                 self.alpha,
-                self.hdr_peak_nits,
-                self.sdr_peak_nits,
             ),
             [v3, neon, wasm128, scalar]
         );
@@ -299,122 +212,68 @@ impl ToneMap for Bt2446C {
 mod tests {
     use super::*;
 
+    fn nits(v: f32) -> Nits {
+        Nits::new_positive_or_panic(v)
+    }
+
     #[test]
     fn black_to_black() {
-        let tm = Bt2446C::new(1000.0, 100.0);
+        let tm = Bt2446C::new(nits(1000.0), nits(100.0));
+        assert_eq!(tm.map_nits(0.0), 0.0);
+        assert_eq!(tm.unmap_nits(0.0), 0.0);
         assert_eq!(tm.map_rgb([0.0, 0.0, 0.0]), [0.0, 0.0, 0.0]);
     }
 
     #[test]
-    fn monotonic_neutral_ramp() {
-        let tm = Bt2446C::new(1000.0, 100.0);
-        let mut last = -1.0_f32;
-        for i in 0..=100 {
-            let v = i as f32 / 100.0;
-            let out = tm.map_rgb([v, v, v]);
-            assert!(out[0] >= last - 1e-5, "mono at {v}: {} < {last}", out[0]);
-            last = out[0];
-        }
-    }
-
-    #[test]
-    fn tone_curve_inverse_roundtrip() {
-        let tm = Bt2446C::new(1000.0, 100.0);
-        for &nits in &[0.0_f32, 1.0, 10.0, 50.0, 100.0, 500.0, 1000.0] {
-            let sdr = tm.tone_curve(nits);
-            let back = tm.inverse_tone_curve(sdr);
-            assert!((back - nits).abs() < 0.1, "roundtrip at {nits}: got {back}");
-        }
-    }
-
-    /// Spec sanity: 1000-nit HDR white maps to ≈118.39 nits SDR (spec
-    /// §6.1.4 — "Map [0,1000] to [0,118.3868]"). This is the load-bearing
-    /// reference data point and is documented in every conformant
-    /// implementation.
-    #[test]
-    fn spec_reference_white_maps_to_118_nits() {
-        let tm = Bt2446C::new(1000.0, 100.0);
-        let sdr = tm.tone_curve(1000.0);
-        assert!(
-            (sdr - 118.3868).abs() < 1e-1,
-            "Y_SDR(1000) = {sdr} (expected ≈118.3868 per BT.2446-1 §6.1.4)"
-        );
-    }
-
-    /// Spec sanity: the inflection point is at 58.5/k1 ≈ 69.81 nits
-    /// (BT.2446-1 §6.1.4 eq. 6), not at k4/k1 ≈ 94.26.
-    #[test]
-    fn inflection_point_matches_spec() {
-        let tm = Bt2446C::new(1000.0, 100.0);
-        let expected = 58.5_f32 / 0.83802;
-        assert!(
-            (tm.y_ip - expected).abs() < 1e-3,
-            "y_ip = {} (expected {expected} per eq. 6)",
-            tm.y_ip
-        );
-    }
-
-    /// Round-trip a full RGB pixel through `map_rgb` and the documented
-    /// linear-branch inverse. Method C is selling itself on exactly this
-    /// property — verify it survives the scaling and crosstalk chain. In
-    /// the linear branch the curve is `Y_SDR = k1·Y_HDR`, so the inverse
-    /// for a peak-1000-nit / peak-100-nit caller is `hdr = sdr * (100 /
-    /// (k1 * 1000)) = sdr / (10 * k1)`.
-    #[test]
-    fn rgb_roundtrip_via_inverse() {
-        let tm = Bt2446C::new(1000.0, 100.0);
-        // Pick low values that stay in the linear branch of the spec.
-        // Y_HDR = LR·R+LG·G+LB·B in nits. For (0.03,0.02,0.005)·1000:
-        // Y = 7.88+13.56+0.2965 = 21.7 nits < Y_ip (≈69.8). Linear branch.
-        let hdr_in = [0.03_f32, 0.02, 0.005]; // 1.0 = 1000 nits
-        let sdr = tm.map_rgb(hdr_in);
-        // Inverse: sdr_pct → sdr_nits → Y_HDR_nits → hdr_norm.
-        let inv_scale = (1.0 / 0.83802_f32) * (100.0 / 1000.0);
-        let hdr_back = [sdr[0] * inv_scale, sdr[1] * inv_scale, sdr[2] * inv_scale];
-        for i in 0..3 {
+    fn nits_roundtrip_is_exact() {
+        let tm = Bt2446C::new(nits(1000.0), nits(100.0));
+        for &y in &[1.0_f32, 10.0, 50.0, 69.8, 100.0, 203.0, 500.0, 1000.0] {
+            let sdr = tm.map_nits(y);
+            let back = tm.unmap_nits(sdr);
             assert!(
-                (hdr_back[i] - hdr_in[i]).abs() < 1e-4,
-                "channel {i}: {} vs {}",
-                hdr_back[i],
-                hdr_in[i]
+                (back - y).abs() / y < 1e-4,
+                "roundtrip failed at {y} nits: sdr={sdr}, back={back}"
             );
         }
     }
 
     #[test]
-    fn colored_bounded() {
-        let tm = Bt2446C::new(1000.0, 100.0);
-        for rgb in [[0.8, 0.2, 0.05], [0.1, 0.9, 0.05], [0.3, 0.3, 0.8]] {
-            let out = tm.map_rgb(rgb);
-            for (i, c) in out.iter().enumerate() {
-                assert!(
-                    c.is_finite() && *c >= 0.0 && *c <= BT2446C_MAX_LINEAR + 1e-5,
-                    "Bt2446C({rgb:?})[{i}] = {c}"
-                );
-            }
-        }
-        // Issue #37: highlights in 561..1000 nits must NOT flat-clip at 1.09 linear.
-        let hi_600 = tm.map_rgb([0.6, 0.6, 0.6])[0];
-        let hi_1000 = tm.map_rgb([1.0, 1.0, 1.0])[0];
+    fn inflection_point_and_derived_k1_k3_are_c1() {
+        let tm = Bt2446C::new(nits(1000.0), nits(100.0)).with_k1_k3(0.83802, 0.74204);
+        assert!((tm.k2 - 15.09968).abs() < 0.05, "k2={}", tm.k2);
+        assert!((tm.k4 - 78.99439).abs() < 0.06, "k4={}", tm.k4);
+        let below = tm.map_nits(tm.y_ip - 1e-3);
+        let at = tm.map_nits(tm.y_ip);
+        let above = tm.map_nits(tm.y_ip + 1e-3);
+        assert!((above - below).abs() < 0.01, "C0 jump: {below} vs {above}");
+        let slope_left = (at - below) / 1e-3;
+        let slope_right = (above - at) / 1e-3;
         assert!(
-            hi_1000 > hi_600 + 0.05 && (hi_1000 - 1.1839).abs() < 0.01,
-            "highlights flat-clipped: 600n={hi_600}, 1000n={hi_1000}"
+            (slope_left - slope_right).abs() < 0.05,
+            "C1 kink: left={slope_left}, right={slope_right}"
         );
     }
 
     #[test]
-    fn crosstalk_roundtrip() {
-        let tm = Bt2446C::with_params(1000.0, 100.0, 0.83802, 15.09968, 0.74204, 78.99439, 0.1);
-        let rgb = [0.5_f32, 0.3, 0.8];
-        let ct = tm.crosstalk(rgb);
-        let back = tm.inv_crosstalk(ct);
-        for i in 0..3 {
-            assert!(
-                (back[i] - rgb[i]).abs() < 1e-5,
-                "crosstalk roundtrip[{i}]: {:.5} vs {:.5}",
-                back[i],
-                rgb[i]
-            );
-        }
+    fn output_does_not_dim_at_203_nit_target() {
+        // Regression test for Opus B1: Method C's k1..k4 are 100-nit-reference;
+        // targeting 203 nits must reach full SDR white (~1.18 super-white), not 0.58.
+        let tm_100 = Bt2446C::new(nits(1000.0), nits(100.0));
+        let tm_203 = Bt2446C::new(nits(1000.0), nits(203.0));
+        let peak_100 = tm_100.map_rgb([1.0, 1.0, 1.0])[0];
+        let peak_203 = tm_203.map_rgb([1.0, 1.0, 1.0])[0];
+        assert!((peak_100 - 1.184).abs() < 0.01, "100n peak={peak_100}");
+        assert!(
+            (peak_203 - peak_100).abs() < 1e-5,
+            "203n target dimmed to {peak_203} vs {peak_100}"
+        );
+    }
+
+    #[test]
+    fn crosstalk_builder_clamps_singularity() {
+        let tm = Bt2446C::new(nits(1000.0), nits(100.0)).with_crosstalk(1.0 / 3.0);
+        assert!(tm.crosstalk_alpha() <= 0.33);
+        let out = tm.map_rgb([0.8, 0.3, 0.1]);
+        assert!(out.iter().all(|c| c.is_finite() && *c >= 0.0));
     }
 }

@@ -12,13 +12,13 @@
 //!
 //! ```
 //! # #[cfg(feature = "experimental")] {
-//! use zentone::{LUMA_BT709, ToneMap};
+//! use zentone::{Primaries, ToneMap};
 //! use zentone::experimental::ProfileToneCurve;
 //!
 //! let curve = ProfileToneCurve::identity();
 //! let mut row = [0.5_f32, 0.5, 0.5, 0.42];
 //! curve.per_channel().map_row(&mut row, 4);
-//! curve.luminance(LUMA_BT709).map_row(&mut row, 4);
+//! curve.luminance(Primaries::Bt709.luma_weights()).map_row(&mut row, 4);
 //! # }
 //! ```
 
@@ -244,7 +244,9 @@ fn eval_cubic_spline(points: &[(f64, f64)], s: &[f64], x: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::LUMA_BT709;
+    use zenpixels::Primaries;
+
+    const LUMA_BT709: [f32; 3] = Primaries::Bt709.luma_weights();
     use alloc::vec;
 
     #[test]

@@ -24,30 +24,25 @@ pub const FUZZ_CURVE_VARIANTS: u8 = 14;
 /// Build the curve for a variant index in `0..FUZZ_CURVE_VARIANTS`.
 pub fn fuzz_curve_for_variant(variant: u8) -> Box<dyn zentone::ToneMap> {
     use zentone::*;
+    let n = Nits::new_positive_or_panic;
     match variant {
         // Slots 0..=3 previously held the deprecated Reinhard family; keep the
         // 14-slot modulus stable for committed regression seeds and exercise
         // remaining curves instead.
-        0 => Box::new(Bt2446C::new(1000.0, 100.0)),
-        1 => Box::new(Bt2408Tonemapper::max_rgb(4000.0, 1000.0)),
-        2 => Box::new(Bt2408Tonemapper::ictcp(4000.0, 1000.0)),
-        3 => Box::new(ToneMapCurve::Mobius {
-            source_peak: 4.0,
-            knee: 0.30,
-        }),
+        0 => Box::new(Bt2446C::new(n(1000.0), n(100.0))),
+        1 => Box::new(Bt2408::max_rgb(n(4000.0), n(1000.0))),
+        2 => Box::new(Bt2408::ictcp(n(4000.0), n(1000.0))),
+        3 => Box::new(Mobius::new(4.0, 0.30)),
         4 => Box::new(ToneMapCurve::Narkowicz),
         5 => Box::new(ToneMapCurve::HableFilmic),
         6 => Box::new(ToneMapCurve::AcesAp1),
-        7 => Box::new(ToneMapCurve::Bt2390 {
-            source_peak: 4.0,
-            target_peak: 1.0,
-        }),
+        7 => Box::new(Bt2390::rgb(n(4000.0), n(1000.0))),
         8 => Box::new(ToneMapCurve::Agx(AgxLook::Default)),
         9 => Box::new(ToneMapCurve::Agx(AgxLook::Punchy)),
         10 => Box::new(ToneMapCurve::Agx(AgxLook::Golden)),
-        11 => Box::new(Bt2408Tonemapper::new(4000.0, 1000.0)),
-        12 => Box::new(Bt2446B::new(4000.0, 100.0)),
-        _ => Box::new(CompiledFilmicSpline::new(&FilmicSplineConfig::default())),
+        11 => Box::new(Bt2408::new(n(4000.0), n(1000.0))),
+        12 => Box::new(Bt2446B::new(n(4000.0), n(100.0))),
+        _ => Box::new(FilmicSpline::new(&FilmicSplineConfig::default())),
     }
 }
 

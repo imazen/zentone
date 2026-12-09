@@ -23,6 +23,10 @@ struct CurveCase {
     curve: Box<dyn ToneMap>,
 }
 
+fn nits(v: f32) -> Nits {
+    Nits::new_positive_or_panic(v)
+}
+
 fn all_curves() -> Vec<CurveCase> {
     vec![
         CurveCase {
@@ -39,10 +43,7 @@ fn all_curves() -> Vec<CurveCase> {
         },
         CurveCase {
             name: "Bt2390",
-            curve: Box::new(ToneMapCurve::Bt2390 {
-                source_peak: 4.0,
-                target_peak: 1.0,
-            }),
+            curve: Box::new(Bt2390::rgb(nits(4000.0), nits(1000.0))),
         },
         CurveCase {
             name: "AgxDefault",
@@ -58,10 +59,7 @@ fn all_curves() -> Vec<CurveCase> {
         },
         CurveCase {
             name: "Mobius",
-            curve: Box::new(ToneMapCurve::Mobius {
-                source_peak: 4.0,
-                knee: 0.30,
-            }),
+            curve: Box::new(Mobius::new(4.0, 0.30)),
         },
         CurveCase {
             name: "Clamp",
@@ -69,11 +67,11 @@ fn all_curves() -> Vec<CurveCase> {
         },
         CurveCase {
             name: "Bt2408",
-            curve: Box::new(Bt2408Tonemapper::new(4000.0, 1000.0)),
+            curve: Box::new(Bt2408::new(nits(4000.0), nits(1000.0))),
         },
         CurveCase {
             name: "FilmicSpline",
-            curve: Box::new(CompiledFilmicSpline::new(&FilmicSplineConfig::default())),
+            curve: Box::new(FilmicSpline::new(&FilmicSplineConfig::default())),
         },
     ]
 }
@@ -231,10 +229,7 @@ fn hdr_moderate_in_range() {
 /// produce display-normalized output in [0, 1].
 #[test]
 fn bt2390_normalized_input_in_range() {
-    let curve = ToneMapCurve::Bt2390 {
-        source_peak: 1000.0,
-        target_peak: 203.0,
-    };
+    let curve = Bt2390::rgb(nits(1000.0), nits(203.0));
     let out = curve.map_rgb([0.5, 0.5, 0.5]);
     for (i, c) in out.iter().enumerate() {
         assert!(
@@ -249,7 +244,7 @@ fn bt2390_normalized_input_in_range() {
 /// finite display-normalized output.
 #[test]
 fn bt2408_content_normalized_input_in_range() {
-    let tm = Bt2408Tonemapper::new(4000.0, 1000.0);
+    let tm = Bt2408::new(nits(4000.0), nits(1000.0));
     let out = tm.map_rgb([0.4, 0.2, 0.05]);
     for (i, c) in out.iter().enumerate() {
         assert!(

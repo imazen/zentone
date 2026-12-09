@@ -1,34 +1,19 @@
-//! `#[archmage::magetypes]` strip kernels for the transcendental-using
-//! tonemapper curves: BT.2408, BT.2446 B/C, and `CompiledFilmicSpline`.
+//! `#[archmage::magetypes]` strip kernels for transcendental-using tonemappers:
+//! BT.2408 / BT.2390, BT.2446 B/C, and `FilmicSpline`.
 //!
-//! These are wired up by `ToneMap::map_strip_simd` overrides in each curve's
-//! own module — see the trait method default in `tone_map.rs` for the
-//! contract. Each kernel processes 8 RGB pixels per chunk in SOA form
-//! (gather, math, scatter); the strip's scalar tail falls back to the
-//! per-pixel `ToneMap::map_rgb` reference for boundary parity.
-//!
-//! BT.2446 Method A used to live here as `bt2446a_tier`; it moved (with its
-//! POW24 polynomial coefficients) to
-//! `zenpixels_convert::hdr::bt2446a_simd::bt2446a_tier` when the curve was
-//! extracted out of zentone.
-//!
-//! ## Tier annotations
-//!
-//! Kernels that call `f32x8::pow_midp` / `log2_midp` / `exp2_midp` omit
-//! `v4(cfg(avx512))` — magetypes 0.9.22 doesn't implement
-//! `F32x8Convert for X64V4Token`, so AVX-512 cannot resolve those entry
-//! points on a 256-bit `f32x8`. AVX-512 hardware still picks the V3 (AVX2)
-//! path safely. Once magetypes adds the impl, every kernel here gains the
-//! v4 tier on the next bump with zero source changes.
+//! Each kernel processes chunks of up to 8 RGB pixels through the exact same
+//! `f32x8` SIMD body (padding partial tails to 8 lanes), guaranteeing
+//! bit-exact parity across single-pixel `map_rgb`, partial tails, full strips,
+//! RGBA strips, `map_row`, `map_into`, and `zenpixels-convert` DI.
 
 use crate::filmic_spline::FILMIC_RATIO_LIMIT;
-use crate::math::{expf, log2f, sqrtf};
+use crate::math::sqrtf;
 
 // ============================================================================
-// BT.2408 — PQ-domain Hermite EETF, YRGB and MaxRGB application spaces.
+// BT.2408 / BT.2390 — PQ-domain Hermite EETF (Yrgb, MaxRgb, Ictcp, Rgb)
 // ============================================================================
 
-/// All BT.2408 spline coefficients pre-extracted from `Bt2408Tonemapper`.
+/// Precomputed BT.2390 / BT.2408 PQ-domain EETF parameters.
 #[derive(Clone, Copy)]
 pub(crate) struct Bt2408Params {
     pub luma: [f32; 3],
@@ -46,8 +31,7 @@ pub(crate) struct Bt2408Params {
 }
 
 /// Apply the PQ-domain Hermite EETF + black-level lift in place on a slice of
-/// PQ code values `s` (`linear_to_pq(signal_nits / 10000)`), producing `e4`
-/// ready for `linear_srgb::default::pq_to_linear_slice`.
+/// PQ code values, padding any partial tail through the same `f32x8` SIMD body.
 #[archmage::magetypes(define(f32x8), v3, neon, wasm128, scalar)]
 fn bt2408_pq_eetf_tier(token: Token, pq: &mut [f32], p: &Bt2408Params) {
     let zero = f32x8::zero_t(token);
@@ -64,12 +48,13 @@ fn bt2408_pq_eetf_tier(token: Token, pq: &mut [f32], p: &Bt2408Params) {
     let three = f32x8::splat_t(token, 3.0);
     let neg_two = f32x8::splat_t(token, -2.0);
 
-    let (chunks, remainder) = pq.as_chunks_mut::<8>();
-    for chunk in chunks {
-        let s = f32x8::load_t(token, chunk);
+    for chunk in pq.chunks_mut(8) {
+        let mut buf = [0.0_f32; 8];
+        buf[..chunk.len()].copy_from_slice(chunk);
+        let s = f32x8::load_t(token, &buf);
         let normalized_pq = ((s - cmin_pq) * inv_range).min(one).max(zero);
 
-        let t_b = (normalized_pq - ks) * inv_one_minus_ks;
+        let t_b = ((normalized_pq - ks) * inv_one_minus_ks).max(zero).min(one);
         let t_b_2 = t_b * t_b;
         let t_b_3 = t_b_2 * t_b;
         let spline = (two * t_b_3 - three * t_b_2 + one) * ks
@@ -83,33 +68,20 @@ fn bt2408_pq_eetf_tier(token: Token, pq: &mut [f32], p: &Bt2408Params) {
         let e3 = min_lum * (one_minus_e2_2 * one_minus_e2_2) + e2;
 
         let e4 = (e3 * range_pq + cmin_pq).max(zero).min(one);
-        e4.store(chunk);
-    }
-    for s in remainder.iter_mut() {
-        let normalized_pq = ((*s - p.content_min_pq) * p.inv_content_range_pq).clamp(0.0, 1.0);
-        let e2 = if normalized_pq < p.ks {
-            normalized_pq
-        } else {
-            let t_b = (normalized_pq - p.ks) * p.inv_one_minus_ks;
-            let t_b_2 = t_b * t_b;
-            let t_b_3 = t_b_2 * t_b;
-            (2.0 * t_b_3 - 3.0 * t_b_2 + 1.0) * p.ks
-                + (t_b_3 - 2.0 * t_b_2 + t_b) * p.one_minus_ks
-                + (-2.0 * t_b_3 + 3.0 * t_b_2) * p.max_lum
-        };
-        let one_minus_e2 = 1.0 - e2;
-        let one_minus_e2_2 = one_minus_e2 * one_minus_e2;
-        let e3 = p.min_lum * (one_minus_e2_2 * one_minus_e2_2) + e2;
-        *s = (e3 * p.content_range_pq + p.content_min_pq).clamp(0.0, 1.0);
+        let out = e4.to_array();
+        chunk.copy_from_slice(&out[..chunk.len()]);
     }
 }
 
-/// Apply BT.2408 YRGB or MaxRGB tone mapping over a strip using `linear-srgb`'s
-/// rational-polynomial SIMD PQ OETF/EOTF (avoiding `pow_midp`'s ~470×
-/// cancellation amplification near peak PQ) plus the SIMD Hermite EETF stage.
+/// Dispatch [`bt2408_pq_eetf_tier`] on a slice of PQ code values.
+#[inline]
+pub(crate) fn bt2408_pq_eetf_slice(pq: &mut [f32], p: &Bt2408Params) {
+    archmage::incant!(bt2408_pq_eetf_tier(pq, p), [v3, neon, wasm128, scalar]);
+}
+
 #[inline]
 fn bt2408_strip_impl<const MAX_RGB: bool>(row: &mut [[f32; 3]], p: &Bt2408Params) {
-    if p.content_max_nits <= p.display_max_nits {
+    if p.content_max_nits <= p.display_max_nits && p.min_lum == 0.0 {
         for px in row.iter_mut() {
             let signal = if MAX_RGB {
                 px[0].max(px[1]).max(px[2])
@@ -149,10 +121,7 @@ fn bt2408_strip_impl<const MAX_RGB: bool>(row: &mut [[f32; 3]], p: &Bt2408Params
 
         let pq_slice = &mut pq_buf[..n];
         linear_srgb::default::linear_to_pq_slice(pq_slice);
-        archmage::incant!(
-            bt2408_pq_eetf_tier(pq_slice, p),
-            [v3, neon, wasm128, scalar]
-        );
+        bt2408_pq_eetf_slice(pq_slice, p);
         linear_srgb::default::pq_to_linear_slice(pq_slice);
 
         for (i, px) in chunk.iter_mut().enumerate() {
@@ -163,7 +132,7 @@ fn bt2408_strip_impl<const MAX_RGB: bool>(row: &mut [[f32; 3]], p: &Bt2408Params
             }
             let d4 = pq_slice[i] * 10000.0;
             let new_lum = d4.min(p.display_max_nits).max(0.0);
-            let scale = if signal_nits <= CUTOFF {
+            let scale = if signal_nits <= CUTOFF && p.min_lum == 0.0 {
                 p.normalizer
             } else {
                 (new_lum / signal_nits) * p.normalizer
@@ -187,7 +156,7 @@ pub(crate) fn bt2408_maxrgb_strip(row: &mut [[f32; 3]], p: &Bt2408Params) {
 /// over a strip using vectorized `linear-srgb` PQ OETF/EOTF slices + SIMD
 /// Hermite EETF.
 pub(crate) fn bt2408_ictcp_strip(row: &mut [[f32; 3]], p: &Bt2408Params) {
-    if p.content_max_nits <= p.display_max_nits {
+    if p.content_max_nits <= p.display_max_nits && p.min_lum == 0.0 {
         for px in row.iter_mut() {
             px[0] = (px[0].max(0.0) * p.normalizer).min(1.0);
             px[1] = (px[1].max(0.0) * p.normalizer).min(1.0);
@@ -214,7 +183,7 @@ pub(crate) fn bt2408_ictcp_strip(row: &mut [[f32; 3]], p: &Bt2408Params) {
             let r = (px[0].max(0.0) * p.content_max_nits).min(10000.0);
             let g = (px[1].max(0.0) * p.content_max_nits).min(10000.0);
             let b = (px[2].max(0.0) * p.content_max_nits).min(10000.0);
-            zero_mask[i] = r == 0.0 && g == 0.0 && b == 0.0;
+            zero_mask[i] = r == 0.0 && g == 0.0 && b == 0.0 && p.min_lum == 0.0;
             let base = i * 3;
             lms_buf[base] = (1688.0 * r + 2146.0 * g + 262.0 * b) * INV_4096_10K;
             lms_buf[base + 1] = (683.0 * r + 2951.0 * g + 462.0 * b) * INV_4096_10K;
@@ -235,10 +204,7 @@ pub(crate) fn bt2408_ictcp_strip(row: &mut [[f32; 3]], p: &Bt2408Params) {
             cp_buf[i] = (17933.0 * lp - 17390.0 * mp - 543.0 * sp) * INV_4096;
         }
 
-        archmage::incant!(
-            bt2408_pq_eetf_tier(&mut i_out_buf[..n], p),
-            [v3, neon, wasm128, scalar]
-        );
+        bt2408_pq_eetf_slice(&mut i_out_buf[..n], p);
 
         for i in 0..n {
             let i_in = i_in_buf[i];
@@ -281,7 +247,7 @@ pub(crate) fn bt2408_ictcp_strip(row: &mut [[f32; 3]], p: &Bt2408Params) {
 
 /// Apply per-channel `R'G'B'` PQ-domain BT.2390 / BT.2408 EETF over a strip.
 pub(crate) fn bt2408_rgb_strip(row: &mut [[f32; 3]], p: &Bt2408Params) {
-    if p.content_max_nits <= p.display_max_nits {
+    if p.content_max_nits <= p.display_max_nits && p.min_lum == 0.0 {
         for px in row.iter_mut() {
             px[0] = (px[0].max(0.0) * p.normalizer).min(1.0);
             px[1] = (px[1].max(0.0) * p.normalizer).min(1.0);
@@ -307,13 +273,10 @@ pub(crate) fn bt2408_rgb_strip(row: &mut [[f32; 3]], p: &Bt2408Params) {
         }
         let pq_slice = &mut pq_buf[..n];
         linear_srgb::default::linear_to_pq_slice(pq_slice);
-        archmage::incant!(
-            bt2408_pq_eetf_tier(pq_slice, p),
-            [v3, neon, wasm128, scalar]
-        );
+        bt2408_pq_eetf_slice(pq_slice, p);
         linear_srgb::default::pq_to_linear_slice(pq_slice);
         for (dst, &lin) in flat.iter_mut().zip(pq_slice.iter()) {
-            *dst = if *dst > 0.0 {
+            *dst = if *dst > 0.0 || p.min_lum > 0.0 {
                 (lin * 10000.0 * inv_disp).clamp(0.0, 1.0)
             } else {
                 0.0
@@ -322,69 +285,10 @@ pub(crate) fn bt2408_rgb_strip(row: &mut [[f32; 3]], p: &Bt2408Params) {
     }
 }
 
-/// Apply per-channel PQ-domain BT.2390 EETF on an interleaved RGB (`ch=3`) or
-/// RGBA (`ch=4`, alpha preserved) slice.
-pub(crate) fn bt2390_pq_row(row: &mut [f32], ch: usize, p: &Bt2408Params) {
-    if ch == 3 {
-        let (strip, _) = row.as_chunks_mut::<3>();
-        bt2408_rgb_strip(strip, p);
-        return;
-    }
-    if ch != 4 {
-        return;
-    }
-    if p.content_max_nits <= p.display_max_nits {
-        for px in row.chunks_exact_mut(4) {
-            px[0] = (px[0].max(0.0) * p.normalizer).min(1.0);
-            px[1] = (px[1].max(0.0) * p.normalizer).min(1.0);
-            px[2] = (px[2].max(0.0) * p.normalizer).min(1.0);
-        }
-        return;
-    }
-
-    const CHUNK: usize = 256;
-    const INV_10000: f32 = 1.0 / 10000.0;
-    let inv_disp = 1.0 / p.display_max_nits;
-    let mut pq_buf = [0.0_f32; CHUNK * 3];
-
-    for chunk in row.chunks_mut(CHUNK * 4) {
-        let n_px = chunk.len() / 4;
-        for (i, px) in chunk.chunks_exact(4).enumerate() {
-            let base = i * 3;
-            for c in 0..3 {
-                pq_buf[base + c] = if px[c] > 0.0 {
-                    (px[c] * p.content_max_nits).min(10000.0) * INV_10000
-                } else {
-                    0.0
-                };
-            }
-        }
-        let pq_slice = &mut pq_buf[..n_px * 3];
-        linear_srgb::default::linear_to_pq_slice(pq_slice);
-        archmage::incant!(
-            bt2408_pq_eetf_tier(pq_slice, p),
-            [v3, neon, wasm128, scalar]
-        );
-        linear_srgb::default::pq_to_linear_slice(pq_slice);
-        for (i, px) in chunk.chunks_exact_mut(4).enumerate() {
-            let base = i * 3;
-            for c in 0..3 {
-                px[c] = if px[c] > 0.0 {
-                    (pq_slice[base + c] * 10000.0 * inv_disp).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-            }
-        }
-    }
-}
-
 // ============================================================================
-// BT.2020 luma weights — shared by every BT.2446 method's strip kernel.
-// (Method A used to live here; it moved to zenpixels_convert::hdr.)
+// BT.2020 luma weights — shared by BT.2446 Method B and Method C strip kernels.
 // ============================================================================
 
-/// BT.2020 luma weights (used by BT.2446 Method B and Method C strip kernels).
 const LR_2020: f32 = 0.2627;
 const LG_2020: f32 = 0.6780;
 const LB_2020: f32 = 0.0593;
@@ -421,8 +325,7 @@ pub(crate) fn bt2446b_tier(
     let ln2 = f32x8::splat_t(token, core::f32::consts::LN_2);
     let has_log = log_scale > 0.0;
 
-    let mut iter = row.chunks_exact_mut(8);
-    for chunk in &mut iter {
+    for chunk in row.chunks_mut(8) {
         let mut ra = [0.0_f32; 8];
         let mut ga = [0.0_f32; 8];
         let mut ba = [0.0_f32; 8];
@@ -463,11 +366,6 @@ pub(crate) fn bt2446b_tier(
             px[2] = ob_arr[i];
         }
     }
-    for px in iter.into_remainder().iter_mut() {
-        *px = crate::bt2446b::bt2446b_scalar(
-            *px, breakpoint, gain, log_scale, log_offset, log_shift, ln_ref,
-        );
-    }
 }
 
 // ============================================================================
@@ -479,14 +377,14 @@ pub(crate) fn bt2446b_tier(
 pub(crate) fn bt2446c_tier(
     token: Token,
     row: &mut [[f32; 3]],
+    hdr_peak_nits: f32,
+    sdr_ref_nits: f32,
     k1: f32,
     k2: f32,
     k3: f32,
     k4: f32,
     y_ip: f32,
     alpha: f32,
-    hdr_peak_nits: f32,
-    sdr_peak_nits: f32,
 ) {
     let zero = f32x8::zero_t(token);
     let lr = f32x8::splat_t(token, LR_2020);
@@ -513,15 +411,14 @@ pub(crate) fn bt2446c_tier(
     let y_ip_v = f32x8::splat_t(token, y_ip);
     let inv_y_ip = f32x8::splat_t(token, 1.0 / y_ip);
     let to_nits = f32x8::splat_t(token, hdr_peak_nits);
-    let inv_sdr = f32x8::splat_t(token, 1.0 / sdr_peak_nits);
+    let inv_sdr = f32x8::splat_t(token, 1.0 / sdr_ref_nits);
     let nits_ceil = f32x8::splat_t(token, 10_000.0);
     let lo = f32x8::splat_t(token, 0.0);
     let hi = f32x8::splat_t(token, crate::bt2446c::BT2446C_MAX_LINEAR);
     let pos_eps = f32x8::splat_t(token, f32::MIN_POSITIVE);
     let ln2 = f32x8::splat_t(token, core::f32::consts::LN_2);
 
-    let mut iter = row.chunks_exact_mut(8);
-    for chunk in &mut iter {
+    for chunk in row.chunks_mut(8) {
         let mut ra = [0.0_f32; 8];
         let mut ga = [0.0_f32; 8];
         let mut ba = [0.0_f32; 8];
@@ -547,7 +444,6 @@ pub(crate) fn bt2446c_tier(
         let y = lr * cr_ + lg * cg_ + lb * cb_;
         let y_safe = y.max(pos_eps);
 
-        // Spec §6.1.4 eq. (5): k2·ln(Y/Y_ip - k3) + k4.
         let lo_branch = k1_v * y;
         let log_arg = (y_safe * inv_y_ip - k3_v).max(pos_eps);
         let ln_v = log_arg.log2_midp() * ln2;
@@ -584,55 +480,10 @@ pub(crate) fn bt2446c_tier(
             px[2] = ob_arr[i];
         }
     }
-
-    let inv_sdr_scalar = 1.0 / sdr_peak_nits;
-    for px in iter.into_remainder().iter_mut() {
-        let rgb_nits = [
-            (px[0].max(0.0) * hdr_peak_nits).min(10_000.0),
-            (px[1].max(0.0) * hdr_peak_nits).min(10_000.0),
-            (px[2].max(0.0) * hdr_peak_nits).min(10_000.0),
-        ];
-        let ct = if do_crosstalk {
-            [
-                d * rgb_nits[0] + a * rgb_nits[1] + a * rgb_nits[2],
-                a * rgb_nits[0] + d * rgb_nits[1] + a * rgb_nits[2],
-                a * rgb_nits[0] + a * rgb_nits[1] + d * rgb_nits[2],
-            ]
-        } else {
-            rgb_nits
-        };
-        let y = LR_2020 * ct[0] + LG_2020 * ct[1] + LB_2020 * ct[2];
-        if y <= 0.0 {
-            *px = [0.0, 0.0, 0.0];
-            continue;
-        }
-        let y_sdr = if y < y_ip {
-            k1 * y
-        } else {
-            let arg = (y / y_ip - k3).max(f32::MIN_POSITIVE);
-            k2 * libm::logf(arg) + k4
-        };
-        let ratio = y_sdr / y;
-        let sdr_nits = [ct[0] * ratio, ct[1] * ratio, ct[2] * ratio];
-        let sdr = if do_inv_crosstalk {
-            [
-                inv_d * sdr_nits[0] + inv_a * sdr_nits[1] + inv_a * sdr_nits[2],
-                inv_a * sdr_nits[0] + inv_d * sdr_nits[1] + inv_a * sdr_nits[2],
-                inv_a * sdr_nits[0] + inv_a * sdr_nits[1] + inv_d * sdr_nits[2],
-            ]
-        } else {
-            sdr_nits
-        };
-        *px = [
-            (sdr[0] * inv_sdr_scalar).clamp(0.0, crate::bt2446c::BT2446C_MAX_LINEAR),
-            (sdr[1] * inv_sdr_scalar).clamp(0.0, crate::bt2446c::BT2446C_MAX_LINEAR),
-            (sdr[2] * inv_sdr_scalar).clamp(0.0, crate::bt2446c::BT2446C_MAX_LINEAR),
-        ];
-    }
 }
 
 // ============================================================================
-// CompiledFilmicSpline — log shaper + piecewise rational + desaturate.
+// FilmicSpline — log shaper + piecewise rational + desaturate.
 // ============================================================================
 
 /// Pre-extracted spline coefficients passed in by the host.
@@ -700,8 +551,7 @@ pub(crate) fn filmic_spline_tier(token: Token, row: &mut [[f32; 3]], p: &FilmicS
     let pos_max = f32x8::splat_t(token, f32::MAX);
     let neg_max = f32x8::splat_t(token, -f32::MAX);
 
-    let mut iter = row.chunks_exact_mut(8);
-    for chunk in &mut iter {
+    for chunk in row.chunks_mut(8) {
         let mut ra = [0.0_f32; 8];
         let mut ga = [0.0_f32; 8];
         let mut ba = [0.0_f32; 8];
@@ -716,8 +566,6 @@ pub(crate) fn filmic_spline_tier(token: Token, row: &mut [[f32; 3]], p: &FilmicS
 
         let norm0 = (lr * r + lg * g + lb * b).max(norm_floor).min(pos_max);
         let inv_norm = one / norm0;
-        // Same ±FILMIC_RATIO_LIMIT cap as the scalar path (zentone#24): keeps
-        // the negative-shift and the desaturation blend finite.
         let mut rr = (r * inv_norm).max(neg_ratio_lim).min(ratio_lim);
         let mut rg = (g * inv_norm).max(neg_ratio_lim).min(ratio_lim);
         let mut rb = (b * inv_norm).max(neg_ratio_lim).min(ratio_lim);
@@ -730,7 +578,6 @@ pub(crate) fn filmic_spline_tier(token: Token, row: &mut [[f32; 3]], p: &FilmicS
         let log2_norm = (norm0 * inv_grey).log2_midp();
         let shaped = ((log2_norm - black_src) * inv_dyn).max(zero).min(one);
 
-        // exp(z) = exp2(z / ln 2)
         let z_toe = -shaped * shaped * inv_sigma_toe * sat2 * inv_ln2;
         let z_sh = -(one - shaped) * (one - shaped) * inv_sigma_shoulder * sat2 * inv_ln2;
         let key_toe = z_toe.exp2_midp();
@@ -771,47 +618,5 @@ pub(crate) fn filmic_spline_tier(token: Token, row: &mut [[f32; 3]], p: &FilmicS
             px[1] = og_arr[i];
             px[2] = ob_arr[i];
         }
-    }
-
-    for px in iter.into_remainder().iter_mut() {
-        let mut norm =
-            (px[0] * p.luma[0] + px[1] * p.luma[1] + px[2] * p.luma[2]).max(1.525879e-05);
-        let mut ratios = [
-            (px[0] / norm).clamp(-FILMIC_RATIO_LIMIT, FILMIC_RATIO_LIMIT),
-            (px[1] / norm).clamp(-FILMIC_RATIO_LIMIT, FILMIC_RATIO_LIMIT),
-            (px[2] / norm).clamp(-FILMIC_RATIO_LIMIT, FILMIC_RATIO_LIMIT),
-        ];
-        let min_ratio = ratios[0].min(ratios[1]).min(ratios[2]);
-        if min_ratio < 0.0 {
-            ratios[0] -= min_ratio;
-            ratios[1] -= min_ratio;
-            ratios[2] -= min_ratio;
-        }
-        norm = ((log2f(norm / p.grey_source) - p.black_source) / p.dynamic_range).clamp(0.0, 1.0);
-        let radius_toe = norm;
-        let radius_shoulder = 1.0 - norm;
-        let sat2_s = 0.5 / sqrtf(p.saturation);
-        let key_toe = expf(-radius_toe * radius_toe / p.sigma_toe * sat2_s);
-        let key_sh = expf(-radius_shoulder * radius_shoulder / p.sigma_shoulder * sat2_s);
-        let desat = p.saturation - (key_toe + key_sh) * p.saturation;
-        let mapped = filmic_apply_spline_scalar(p, norm).clamp(0.0, 1.0);
-        px[0] = ((ratios[0] + (1.0 - ratios[0]) * (1.0 - desat)) * mapped).clamp(0.0, 1.0);
-        px[1] = ((ratios[1] + (1.0 - ratios[1]) * (1.0 - desat)) * mapped).clamp(0.0, 1.0);
-        px[2] = ((ratios[2] + (1.0 - ratios[2]) * (1.0 - desat)) * mapped).clamp(0.0, 1.0);
-    }
-}
-
-#[inline]
-fn filmic_apply_spline_scalar(p: &FilmicSimdParams, x: f32) -> f32 {
-    if x < p.latitude_min {
-        let xi = p.latitude_min - x;
-        let rat = xi * (xi * p.m2_toe + 1.0);
-        p.m4_toe - p.m1_toe * rat / (rat + p.m3_toe)
-    } else if x > p.latitude_max {
-        let xi = x - p.latitude_max;
-        let rat = xi * (xi * p.m2_shoulder + 1.0);
-        p.m4_shoulder + p.m1_shoulder * rat / (rat + p.m3_shoulder)
-    } else {
-        p.m1_lin + x * p.m2_lin
     }
 }

@@ -12,9 +12,11 @@
 
 use alloc::boxed::Box;
 
-use crate::error::{Error, Result};
+use zenpixels::Primaries;
+
+use super::error::{Error, Result};
+use crate::ToneMap;
 use crate::math::roundf;
-use crate::{LUMA_BT709, ToneMap};
 
 /// LUT resolution for adaptive tone curves.
 const LUT_SIZE: usize = 4096;
@@ -103,7 +105,7 @@ impl Default for FitConfig {
             max_samples: 100_000,
             detect_saturation: true,
             compute_mae: false,
-            luma_coeffs: LUMA_BT709,
+            luma_coeffs: Primaries::Bt709.luma_weights(),
         }
     }
 }
@@ -153,7 +155,7 @@ impl AdaptiveTonemapper {
         }
 
         if sample_count == 0 || max_hdr <= 0.0 {
-            return Err(Error::NoValidSamples);
+            return Err(whereat::at!(Error::NoValidSamples));
         }
 
         // Pass 2: bucket directly into the LUT (no pair vector, no sort)
@@ -270,16 +272,16 @@ impl AdaptiveTonemapper {
             }
         }
         if max_hdr <= 0.0 {
-            return Err(Error::NoValidSamples);
+            return Err(whereat::at!(Error::NoValidSamples));
         }
         if n_r == 0 {
-            return Err(Error::EmptyChannel { channel: 0 });
+            return Err(whereat::at!(Error::EmptyChannel { channel: 0 }));
         }
         if n_g == 0 {
-            return Err(Error::EmptyChannel { channel: 1 });
+            return Err(whereat::at!(Error::EmptyChannel { channel: 1 }));
         }
         if n_b == 0 {
-            return Err(Error::EmptyChannel { channel: 2 });
+            return Err(whereat::at!(Error::EmptyChannel { channel: 2 }));
         }
 
         // Pass 2: bucket each channel directly into its LUT
@@ -454,20 +456,22 @@ fn sample_step(pixels: usize, max_samples: usize) -> usize {
 
 fn validate_pair(hdr: &[f32], sdr: &[f32], channels: u8) -> Result<(usize, usize)> {
     if channels != 3 && channels != 4 {
-        return Err(Error::InvalidConfig("channels must be 3 or 4"));
+        return Err(whereat::at!(Error::InvalidConfig(
+            "channels must be 3 or 4"
+        )));
     }
     if hdr.len() != sdr.len() {
-        return Err(Error::LengthMismatch {
+        return Err(whereat::at!(Error::LengthMismatch {
             hdr: hdr.len(),
             sdr: sdr.len(),
-        });
+        }));
     }
     let ch = channels as usize;
     if !hdr.len().is_multiple_of(ch) {
-        return Err(Error::NotAligned {
+        return Err(whereat::at!(Error::NotAligned {
             len: hdr.len(),
             channels,
-        });
+        }));
     }
     Ok((ch, hdr.len() / ch))
 }
@@ -587,7 +591,7 @@ mod tests {
         let buf = vec![0.0_f32; 12];
         let err =
             AdaptiveTonemapper::fit_luminance(&buf, &buf, 2, &FitConfig::default()).unwrap_err();
-        assert!(matches!(err, Error::InvalidConfig(_)));
+        assert!(matches!(err.error(), Error::InvalidConfig(_)));
     }
 
     #[test]
@@ -595,7 +599,7 @@ mod tests {
         let a = vec![0.0_f32; 12];
         let b = vec![0.0_f32; 9];
         let err = AdaptiveTonemapper::fit_luminance(&a, &b, 3, &FitConfig::default()).unwrap_err();
-        assert!(matches!(err, Error::LengthMismatch { .. }));
+        assert!(matches!(err.error(), Error::LengthMismatch { .. }));
     }
 
     #[test]
@@ -603,7 +607,7 @@ mod tests {
         let buf = vec![0.0_f32; 13];
         let err =
             AdaptiveTonemapper::fit_luminance(&buf, &buf, 3, &FitConfig::default()).unwrap_err();
-        assert!(matches!(err, Error::NotAligned { .. }));
+        assert!(matches!(err.error(), Error::NotAligned { .. }));
     }
 
     #[test]
@@ -619,7 +623,7 @@ mod tests {
         }
         let err =
             AdaptiveTonemapper::fit_per_channel(&hdr, &sdr, 3, &FitConfig::default()).unwrap_err();
-        assert!(matches!(err, Error::EmptyChannel { channel: 0 }));
+        assert!(matches!(err.error(), Error::EmptyChannel { channel: 0 }));
     }
 
     #[test]
@@ -732,7 +736,7 @@ mod tests {
         }
         let err =
             AdaptiveTonemapper::fit_per_channel(&hdr, &sdr, 3, &FitConfig::default()).unwrap_err();
-        assert!(matches!(err, Error::EmptyChannel { channel: 2 }));
+        assert!(matches!(err.error(), Error::EmptyChannel { channel: 2 }));
     }
 
     #[test]
@@ -747,7 +751,7 @@ mod tests {
         }
         let err =
             AdaptiveTonemapper::fit_per_channel(&hdr, &sdr, 3, &FitConfig::default()).unwrap_err();
-        assert!(matches!(err, Error::EmptyChannel { channel: 1 }));
+        assert!(matches!(err.error(), Error::EmptyChannel { channel: 1 }));
     }
 
     #[test]

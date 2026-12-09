@@ -16,8 +16,7 @@
 
 use zentone::curves::{aces_ap1, agx_tonemap, filmic_narkowicz, hable_filmic};
 use zentone::{
-    AgxLook, Bt2408Tonemapper, CompiledFilmicSpline, FilmicSplineConfig, LUMA_BT709, LUMA_BT2020,
-    ToneMap, ToneMapCurve,
+    AgxLook, Bt2408, FilmicSpline, FilmicSplineConfig, Nits, Primaries, ToneMap, ToneMapCurve,
 };
 
 const TOL: f32 = 1e-6;
@@ -243,20 +242,20 @@ fn agx_curve_dispatch_matches_direct() {
 // ============================================================================
 
 #[test]
-fn all_luma_variants_use_bt709_consistently() {
+fn all_primaries_variants_use_bt709_vs_bt2020_consistently() {
+    let src = Nits::new_positive_or_panic(4000.0);
+    let dst = Nits::new_positive_or_panic(1000.0);
     let curves_709: [Box<dyn ToneMap>; 2] = [
-        Box::new(Bt2408Tonemapper::with_luma(4000.0, 1000.0, LUMA_BT709)),
-        Box::new(CompiledFilmicSpline::with_luma(
-            &FilmicSplineConfig::default(),
-            LUMA_BT709,
-        )),
+        Box::new(Bt2408::new(src, dst).with_primaries(Primaries::Bt709)),
+        Box::new(
+            FilmicSpline::new(&FilmicSplineConfig::default()).with_primaries(Primaries::Bt709),
+        ),
     ];
     let curves_2020: [Box<dyn ToneMap>; 2] = [
-        Box::new(Bt2408Tonemapper::with_luma(4000.0, 1000.0, LUMA_BT2020)),
-        Box::new(CompiledFilmicSpline::with_luma(
-            &FilmicSplineConfig::default(),
-            LUMA_BT2020,
-        )),
+        Box::new(Bt2408::new(src, dst).with_primaries(Primaries::Bt2020)),
+        Box::new(
+            FilmicSpline::new(&FilmicSplineConfig::default()).with_primaries(Primaries::Bt2020),
+        ),
     ];
 
     let rgb = [0.1_f32, 0.9, 0.05];

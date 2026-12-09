@@ -82,21 +82,15 @@ fn bench_curve(c: &mut Criterion, name: &str, curve: &dyn ToneMap) {
 }
 
 fn curves_benchmark(c: &mut Criterion) {
-    // Stateless curves via ToneMapCurve
+    let n = Nits::new_positive_or_panic;
     let narkowicz = ToneMapCurve::Narkowicz;
     let hable_filmic = ToneMapCurve::HableFilmic;
     let aces = ToneMapCurve::AcesAp1;
-    let bt2390 = ToneMapCurve::Bt2390 {
-        source_peak: 4.0,
-        target_peak: 1.0,
-    };
+    let bt2390 = Bt2390::rgb(n(4000.0), n(1000.0));
     let agx_default = ToneMapCurve::Agx(AgxLook::Default);
     let agx_punchy = ToneMapCurve::Agx(AgxLook::Punchy);
     let agx_golden = ToneMapCurve::Agx(AgxLook::Golden);
-    let mobius = ToneMapCurve::Mobius {
-        source_peak: 4.0,
-        knee: 0.30,
-    };
+    let mobius = Mobius::new(4.0, 0.30);
     let clamp = ToneMapCurve::Clamp;
 
     bench_curve(c, "narkowicz", &narkowicz);
@@ -110,10 +104,10 @@ fn curves_benchmark(c: &mut Criterion) {
     bench_curve(c, "clamp", &clamp);
 
     // Stateful curves
-    let bt2408 = Bt2408Tonemapper::new(4000.0, 1000.0);
+    let bt2408 = Bt2408::new(n(4000.0), n(1000.0));
     bench_curve(c, "bt2408", &bt2408);
 
-    let filmic = CompiledFilmicSpline::new(&FilmicSplineConfig::default());
+    let filmic = FilmicSpline::new(&FilmicSplineConfig::default());
     bench_curve(c, "filmic_spline", &filmic);
 }
 

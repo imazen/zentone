@@ -32,7 +32,7 @@
 //! 360-entry nominal table rather than the 362-entry padded one.
 //!
 //! **Cost.** Per pixel: two CAM transforms (4 `pow`), the tonescale (2
-//! `pow`), and the compression math. [`ToneMap::map_strip_simd`] dispatches
+//! `pow`), and the compression math. [`ToneMap::map_strip`] dispatches
 //! the eight-lane kernel in `aces2_simd` (measured 16× the scalar path on
 //! NEON, `benchmarks/aces2_simd_kernel_2026-08-28.meta`); `forward` /
 //! `map_rgb` stay scalar. Construction builds three 360-entry hue tables by bisection
@@ -41,7 +41,8 @@
 
 use alloc::boxed::Box;
 
-use crate::{Error, Result, ToneMap};
+use super::error::{Error, Result};
+use crate::ToneMap;
 use libm::{atan2f, cosf, fabsf, fmodf, log10f, logf, powf, roundf, sinf, sqrtf};
 
 // ---------------------------------------------------------------------------
@@ -1229,11 +1230,15 @@ impl Aces2OutputTransform {
     pub fn new(config: Aces2Config) -> Result<Self> {
         let peak = config.peak_luminance;
         if !peak.is_finite() || !(47.0..=100_000.0).contains(&peak) {
-            return Err(Error::InvalidConfig(
+            return Err(whereat::at!(Error::InvalidConfig(
                 "ACES 2.0: peak_luminance must be finite and in 47..=100000 cd/m^2",
-            ));
+            )));
         }
-        let bad_prims = || Error::InvalidConfig("ACES 2.0: limiting primaries are degenerate");
+        let bad_prims = || {
+            whereat::at!(Error::InvalidConfig(
+                "ACES 2.0: limiting primaries are degenerate"
+            ))
+        };
         let input_params = JmhParams::new(&Chromaticities::AP0).ok_or_else(bad_prims)?;
         let reach_params = JmhParams::new(&Chromaticities::AP1).ok_or_else(bad_prims)?;
         let limit_params = JmhParams::new(&config.limiting_primaries).ok_or_else(bad_prims)?;
@@ -1675,7 +1680,7 @@ impl ToneMap for Aces2OutputTransform {
     /// (`aces2_simd::aces2_forward_tier`); agrees with the scalar path to
     /// the tolerance documented there. The strip's tail (`len % 8`) goes
     /// through `map_rgb`.
-    fn map_strip_simd(&self, strip: &mut [[f32; 3]]) {
+    fn map_strip(&self, strip: &mut [[f32; 3]]) {
         archmage::incant!(
             super::aces2_simd::aces2_forward_tier(strip, self),
             [v3, neon, wasm128, scalar]

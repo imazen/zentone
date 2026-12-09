@@ -18,7 +18,9 @@ fuzz_target!(|data: &[u8]| {
     let f = |i: usize| -> f32 {
         let b = &data[i * 4..i * 4 + 4];
         let v = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-        if !v.is_finite() { return 0.5; } // safe default for any NaN/Inf byte pattern
+        if !v.is_finite() {
+            return 0.5;
+        } // safe default for any NaN/Inf byte pattern
         v
     };
 
@@ -36,7 +38,7 @@ fuzz_target!(|data: &[u8]| {
     cfg.balance = f(8).clamp(-50.0, 50.0);
     cfg.saturation = f(9).clamp(0.0, 100.0);
 
-    let spline = CompiledFilmicSpline::new(&cfg);
+    let spline = FilmicSpline::new(&cfg);
 
     // Evaluate at several points — must not panic
     for &x in &[0.0f32, 0.25, 0.5, 0.75, 1.0] {

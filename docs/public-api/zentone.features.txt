@@ -10,20 +10,20 @@
 ## summary
 #
 #   pub modules                                 4
-#   pub types (struct/enum/trait/alias)        20
+#   pub types (struct/enum/trait/alias)        22
 #   pub consts/statics                         34
 #   free functions                             21
 #   inherent methods                           58
-#   struct fields                              46
-#   enum variants                              10
-#   trait roster entries (type × trait)        61
-#   auto-trait-complete types                  18
+#   struct fields                              53
+#   enum variants                              17
+#   trait roster entries (type × trait)        67
+#   auto-trait-complete types                  19
 #
 # per-module pub lines:
 #   (root)                            2
-#   experimental                    191
+#   experimental                    207
 
-## items (177 lines)
+## items (193 lines)
 
 pub mod experimental
 pub mod experimental::aces
@@ -107,6 +107,21 @@ pub fn experimental::DisplayEotf::decode(self, f32) -> f32
 pub fn experimental::DisplayEotf::decode_rgb(self, [f32; 3]) -> [f32; 3]
 pub fn experimental::DisplayEotf::encode(self, f32) -> f32
 pub fn experimental::DisplayEotf::encode_rgb(self, [f32; 3]) -> [f32; 3]
+#[non_exhaustive] pub enum experimental::Error
+pub experimental::Error::BufferTooSmall
+pub experimental::Error::BufferTooSmall::actual: usize
+pub experimental::Error::BufferTooSmall::required: usize
+pub experimental::Error::EmptyChannel
+pub experimental::Error::EmptyChannel::channel: u8
+pub experimental::Error::InvalidConfig(&'static str)
+pub experimental::Error::LengthMismatch
+pub experimental::Error::LengthMismatch::hdr: usize
+pub experimental::Error::LengthMismatch::sdr: usize
+pub experimental::Error::NoValidSamples
+pub experimental::Error::NotAligned
+pub experimental::Error::NotAligned::channels: u8
+pub experimental::Error::NotAligned::len: usize
+pub experimental::Error::RingBufferFull
 pub struct experimental::Aces2Config
 pub experimental::Aces2Config::limiting_primaries: experimental::Chromaticities
 pub experimental::Aces2Config::peak_luminance: f32
@@ -132,19 +147,19 @@ pub fn experimental::Aces2DisplayTransform::decode_display(&self, [f32; 3]) -> [
 pub fn experimental::Aces2DisplayTransform::encode_display(&self, [f32; 3]) -> [f32; 3]
 pub fn experimental::Aces2DisplayTransform::encoding(&self) -> &experimental::Aces2DisplayEncoding
 pub fn experimental::Aces2DisplayTransform::forward(&self, [f32; 3]) -> [f32; 3]
-pub fn experimental::Aces2DisplayTransform::from_output_transform(experimental::Aces2OutputTransform, experimental::Aces2Config, experimental::Aces2DisplayEncoding) -> Result<Self>
+pub fn experimental::Aces2DisplayTransform::from_output_transform(experimental::Aces2OutputTransform, experimental::Aces2Config, experimental::Aces2DisplayEncoding) -> experimental::Result<Self>
 pub fn experimental::Aces2DisplayTransform::inverse(&self, [f32; 3]) -> [f32; 3]
-pub fn experimental::Aces2DisplayTransform::new(experimental::Aces2Config, experimental::Aces2DisplayEncoding) -> Result<Self>
+pub fn experimental::Aces2DisplayTransform::new(experimental::Aces2Config, experimental::Aces2DisplayEncoding) -> experimental::Result<Self>
 pub fn experimental::Aces2DisplayTransform::output_transform(&self) -> &experimental::Aces2OutputTransform
 pub fn experimental::Aces2DisplayTransform::transform_id(&self) -> core::option::Option<&'static str>
 pub struct experimental::Aces2OutputTransform
 pub fn experimental::Aces2OutputTransform::forward(&self, [f32; 3]) -> [f32; 3]
 pub fn experimental::Aces2OutputTransform::inverse(&self, [f32; 3]) -> [f32; 3]
-pub fn experimental::Aces2OutputTransform::new(experimental::Aces2Config) -> Result<Self>
+pub fn experimental::Aces2OutputTransform::new(experimental::Aces2Config) -> experimental::Result<Self>
 pub fn experimental::Aces2OutputTransform::peak_luminance(&self) -> f32
 pub struct experimental::AdaptiveTonemapper
-pub fn experimental::AdaptiveTonemapper::fit_luminance(&[f32], &[f32], u8, &experimental::FitConfig) -> Result<Self>
-pub fn experimental::AdaptiveTonemapper::fit_per_channel(&[f32], &[f32], u8, &experimental::FitConfig) -> Result<Self>
+pub fn experimental::AdaptiveTonemapper::fit_luminance(&[f32], &[f32], u8, &experimental::FitConfig) -> experimental::Result<Self>
+pub fn experimental::AdaptiveTonemapper::fit_per_channel(&[f32], &[f32], u8, &experimental::FitConfig) -> experimental::Result<Self>
 pub fn experimental::AdaptiveTonemapper::is_per_channel(&self) -> bool
 pub fn experimental::AdaptiveTonemapper::luminance_lut(&self) -> core::option::Option<(&[f32], f32)>
 pub fn experimental::AdaptiveTonemapper::max_hdr_observed(&self) -> f32
@@ -194,16 +209,17 @@ pub experimental::StreamingTonemapConfig::target_key: f32
 pub struct experimental::StreamingTonemapper
 pub fn experimental::StreamingTonemapper::channels(&self) -> u8
 pub fn experimental::StreamingTonemapper::finish(&mut self)
-pub fn experimental::StreamingTonemapper::new(u32, u32, u8, experimental::StreamingTonemapConfig) -> Result<Self>
+pub fn experimental::StreamingTonemapper::new(u32, u32, u8, experimental::StreamingTonemapConfig) -> experimental::Result<Self>
 pub fn experimental::StreamingTonemapper::progress(&self) -> (u32, u32)
-pub fn experimental::StreamingTonemapper::pull_row(&mut self, &mut [f32]) -> Result<core::option::Option<u32>>
-pub fn experimental::StreamingTonemapper::push_row(&mut self, &[f32]) -> Result<()>
+pub fn experimental::StreamingTonemapper::pull_row(&mut self, &mut [f32]) -> experimental::Result<core::option::Option<u32>>
+pub fn experimental::StreamingTonemapper::push_row(&mut self, &[f32]) -> experimental::Result<()>
 pub fn experimental::StreamingTonemapper::row_stride(&self) -> usize
 pub fn experimental::StreamingTonemapper::rows_ready(&self) -> u32
 pub const experimental::ACES_OUTPUT_TRANSFORM_IDS: [&str; 54]
 pub const experimental::DCDM_LINEAR_SCALE: f32
+pub type experimental::Result<T> = core::result::Result<T, whereat::at::At<experimental::Error>>
 
-## trait impls (19 types)
+## trait impls (20 types)
 
 experimental::Aces2Config: Clone, Copy, Debug, Default, PartialEq
 experimental::Aces2DisplayEncoding: Clone, Copy, Debug, Default, PartialEq
@@ -212,6 +228,7 @@ experimental::Aces2OutputTransform: Clone, Debug, ToneMap
 experimental::AdaptiveTonemapper: Clone, Debug, ToneMap
 experimental::Chromaticities: Clone, Copy, Debug, PartialEq
 experimental::DisplayEotf: Clone, Copy, Debug, Eq, PartialEq
+experimental::Error: Clone, Debug, Display, Eq, Error, PartialEq
 experimental::FitConfig: Clone, Debug, Default
 experimental::FitStats: Clone, Debug, Default
 experimental::ProfileLuminance<'_>: ToneMap
@@ -227,4 +244,4 @@ experimental::detect::DetectedParams: Clone, Debug
 
 ## auto traits
 
-18 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+19 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe

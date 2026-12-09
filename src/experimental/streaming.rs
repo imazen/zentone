@@ -18,7 +18,7 @@
 
 use alloc::vec::Vec;
 
-use crate::error::{Error, Result};
+use super::error::{Error, Result};
 use crate::math::{floorf, lnf};
 
 /// Configuration for the streaming tonemapper.
@@ -356,43 +356,60 @@ impl StreamingTonemapper {
         config: StreamingTonemapConfig,
     ) -> Result<Self> {
         if channels != 3 && channels != 4 {
-            return Err(Error::InvalidConfig("channels must be 3 or 4"));
+            return Err(whereat::at!(Error::InvalidConfig(
+                "channels must be 3 or 4"
+            )));
         }
         if config.cell_size == 0 {
-            return Err(Error::InvalidConfig("cell_size must be >= 1"));
+            return Err(whereat::at!(Error::InvalidConfig("cell_size must be >= 1")));
         }
         if config.lookahead_rows == 0 {
-            return Err(Error::InvalidConfig("lookahead_rows must be >= 1"));
+            return Err(whereat::at!(Error::InvalidConfig(
+                "lookahead_rows must be >= 1"
+            )));
         }
         if !config.contrast.is_finite() || config.contrast <= 0.0 {
-            return Err(Error::InvalidConfig("contrast must be finite and > 0"));
+            return Err(whereat::at!(Error::InvalidConfig(
+                "contrast must be finite and > 0"
+            )));
         }
         if !config.target_key.is_finite() || config.target_key <= 0.0 {
-            return Err(Error::InvalidConfig("target_key must be finite and > 0"));
+            return Err(whereat::at!(Error::InvalidConfig(
+                "target_key must be finite and > 0"
+            )));
         }
         if !config.locality.is_finite() || !(0.0..=1.0).contains(&config.locality) {
-            return Err(Error::InvalidConfig("locality must be finite in 0..=1"));
+            return Err(whereat::at!(Error::InvalidConfig(
+                "locality must be finite in 0..=1"
+            )));
         }
         // Size arithmetic is checked so a hostile or absurd `width` /
         // `height` / `lookahead_rows` surfaces as a typed error instead of a
         // debug-assert panic or a silently wrapped allocation size (which on
         // 32-bit / wasm32 targets can wrap to something small and "succeed").
-        let grid =
-            AdaptationGrid::new(width, height, config.cell_size).ok_or(Error::InvalidConfig(
+        let grid = AdaptationGrid::new(width, height, config.cell_size).ok_or_else(|| {
+            whereat::at!(Error::InvalidConfig(
                 "adaptation grid cell count (width/cell_size * height/cell_size) overflows u32",
-            ))?;
+            ))
+        })?;
         let row_stride = (width as usize)
             .checked_mul(channels as usize)
-            .ok_or(Error::InvalidConfig("width * channels overflows usize"))?;
+            .ok_or_else(|| {
+                whereat::at!(Error::InvalidConfig("width * channels overflows usize"))
+            })?;
         let buffer_elements = row_stride
             .checked_mul(config.lookahead_rows as usize)
-            .ok_or(Error::InvalidConfig(
-                "width * channels * lookahead_rows overflows usize",
-            ))?;
+            .ok_or_else(|| {
+                whereat::at!(Error::InvalidConfig(
+                    "width * channels * lookahead_rows overflows usize",
+                ))
+            })?;
         let mut row_buffer = Vec::new();
-        row_buffer
-            .try_reserve_exact(buffer_elements)
-            .map_err(|_| Error::InvalidConfig("failed to allocate streaming row buffer"))?;
+        row_buffer.try_reserve_exact(buffer_elements).map_err(|_| {
+            whereat::at!(Error::InvalidConfig(
+                "failed to allocate streaming row buffer"
+            ))
+        })?;
         row_buffer.resize(buffer_elements, 0.0_f32);
         Ok(Self {
             config,
@@ -432,13 +449,13 @@ impl StreamingTonemapper {
     /// row first).
     pub fn push_row(&mut self, hdr_row: &[f32]) -> Result<()> {
         if hdr_row.len() < self.row_stride {
-            return Err(Error::BufferTooSmall {
+            return Err(whereat::at!(Error::BufferTooSmall {
                 required: self.row_stride,
                 actual: hdr_row.len(),
-            });
+            }));
         }
         if self.buffer_count as usize >= self.config.lookahead_rows as usize {
-            return Err(Error::RingBufferFull);
+            return Err(whereat::at!(Error::RingBufferFull));
         }
         let input_row = self.buffer_start_row + self.buffer_count;
         if input_row >= self.height {
@@ -502,10 +519,10 @@ impl StreamingTonemapper {
     /// - `Err(BufferTooSmall)` — `out` slice is too short.
     pub fn pull_row(&mut self, out: &mut [f32]) -> Result<Option<u32>> {
         if out.len() < self.row_stride {
-            return Err(Error::BufferTooSmall {
+            return Err(whereat::at!(Error::BufferTooSmall {
                 required: self.row_stride,
                 actual: out.len(),
-            });
+            }));
         }
         if self.rows_ready() == 0 {
             return Ok(None);
@@ -655,7 +672,7 @@ mod tests {
             Ok(_) => panic!("2^64-cell grid must be rejected"),
         };
         assert!(
-            matches!(err, Error::InvalidConfig(msg) if msg.contains("grid")),
+            matches!(err.error(), Error::InvalidConfig(msg) if msg.contains("grid")),
             "{err:?}"
         );
         // Accept side: a 16k × 16k image at the default cell size is a
@@ -691,7 +708,7 @@ mod tests {
             Ok(_) => panic!("2^66-element row buffer must be rejected"),
         };
         assert!(
-            matches!(err, Error::InvalidConfig(msg) if msg.contains("overflows usize")),
+            matches!(err.error(), Error::InvalidConfig(msg) if msg.contains("overflows usize")),
             "{err:?}"
         );
     }
@@ -764,7 +781,7 @@ mod tests {
         let mut tm = StreamingTonemapper::new(8, 8, 3, StreamingTonemapConfig::default()).unwrap();
         let bad = alloc::vec![0.0_f32; 10]; // needs 24
         let err = tm.push_row(&bad).unwrap_err();
-        assert!(matches!(err, Error::BufferTooSmall { .. }));
+        assert!(matches!(err.error(), Error::BufferTooSmall { .. }));
     }
 
     #[test]
@@ -776,10 +793,8 @@ mod tests {
         }
         tm.finish();
         let mut small = alloc::vec![0.0_f32; 5];
-        assert!(matches!(
-            tm.pull_row(&mut small),
-            Err(Error::BufferTooSmall { .. })
-        ));
+        let err = tm.pull_row(&mut small).unwrap_err();
+        assert!(matches!(err.error(), Error::BufferTooSmall { .. }));
     }
 
     #[test]
@@ -794,7 +809,7 @@ mod tests {
             tm.push_row(&row).unwrap();
         }
         let err = tm.push_row(&row).unwrap_err();
-        assert!(matches!(err, Error::RingBufferFull));
+        assert!(matches!(err.error(), Error::RingBufferFull));
     }
 
     #[test]

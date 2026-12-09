@@ -466,7 +466,7 @@ mod tests {
             ]);
             // Odd length so the scalar tail is exercised too.
             let mut via_strip = inputs.clone();
-            ot.map_strip_simd(&mut via_strip);
+            ot.map_strip(&mut via_strip);
             for (i, (got, src)) in via_strip.iter().zip(inputs.iter()).enumerate() {
                 let want = ot.forward(*src);
                 for c in 0..3 {
@@ -515,7 +515,7 @@ mod tests {
                 .collect();
             let mut strip: Vec<[f32; 3]> =
                 sel.iter().map(|r| [f(r[2]), f(r[3]), f(r[4])]).collect();
-            ot.map_strip_simd(&mut strip);
+            ot.map_strip(&mut strip);
             for (r, got) in sel.iter().zip(strip.iter()) {
                 let want = [f(r[5]), f(r[6]), f(r[7])];
                 for c in 0..3 {

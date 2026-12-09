@@ -33,11 +33,6 @@ pub(crate) fn roundf(x: f32) -> f32 {
 }
 
 #[inline]
-pub(crate) fn expf(x: f32) -> f32 {
-    libm::expf(x)
-}
-
-#[inline]
 pub(crate) fn exp2f(x: f32) -> f32 {
     libm::exp2f(x)
 }

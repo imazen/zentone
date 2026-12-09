@@ -5,8 +5,8 @@
 //! degenerate input, not crash. eval() must always return finite values.
 
 use libfuzzer_sys::fuzz_target;
-use zentone::experimental::ProfileToneCurve;
 use zentone::ToneMap;
+use zentone::experimental::ProfileToneCurve;
 
 fuzz_target!(|data: &[u8]| {
     // Interpret bytes as f32 pairs. from_xy_pairs now rejects NaN/Inf.
@@ -33,7 +33,9 @@ fuzz_target!(|data: &[u8]| {
 
     // Exercise per_channel and luminance views — must not panic.
     let _out = curve.per_channel().map_rgb([0.3, 0.6, 0.1]);
-    let _out = curve.luminance(zentone::LUMA_BT709).map_rgb([0.3, 0.6, 0.1]);
+    let _out = curve
+        .luminance(zentone::Primaries::Bt709.luma_weights())
+        .map_rgb([0.3, 0.6, 0.1]);
 
     // Exercise map_row via the ToneMap trait.
     let mut row = [0.3f32, 0.5, 0.2, 0.7, 0.1, 0.9];

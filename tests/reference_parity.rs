@@ -8,10 +8,11 @@ use std::fs;
 use std::path::PathBuf;
 
 use zentone::curves::{bt2390_tonemap, bt2390_tonemap_ext};
-use zentone::{
-    Bt2408Tonemapper, CompiledFilmicSpline, FilmicSplineConfig, LUMA_BT709, LUMA_BT2020, LUMA_P3,
-    ToneMap,
-};
+use zentone::{Bt2408, FilmicSpline, FilmicSplineConfig, Nits, Primaries, ToneMap};
+
+fn nits(v: f32) -> Nits {
+    Nits::new_positive_or_panic(v)
+}
 
 /// f32 absolute-error tolerance. ~8× the ulp at 1.0, generous enough to
 /// absorb a reordered multiply/divide but tight enough to catch any real
@@ -113,8 +114,8 @@ fn bt2408_tonemap_nits_matches_libplacebo_pq() {
             continue;
         }
 
-        let tm = Bt2408Tonemapper::with_luma(content, display, LUMA_BT709);
-        let actual_nits = tm.tonemap_nits(input_nits);
+        let tm = Bt2408::new(nits(content), nits(display)).with_primaries(Primaries::Bt709);
+        let actual_nits = tm.map_nits(input_nits);
 
         // Use relative tolerance for large values, absolute for small
         let err = (actual_nits - expected_nits).abs();
@@ -164,7 +165,7 @@ fn bt2390_tonemap_matches_libplacebo_pq() {
             continue;
         }
 
-        let actual_nits = bt2390_tonemap(input_nits, content, display);
+        let actual_nits = bt2390_tonemap(input_nits, nits(content), nits(display));
         let rel = if expected_nits > 1e-4 {
             (actual_nits - expected_nits).abs() / expected_nits
         } else {
@@ -182,7 +183,7 @@ fn bt2390_tonemap_matches_libplacebo_pq() {
     }
     assert!(checked > 10, "too few PQ-domain rows checked: {checked}");
     // Verify `bt2390_tonemap_ext` black-level lift matches the ITU formula.
-    let lifted = bt2390_tonemap_ext(0.0, 1000.0, 100.0, Some(0.1));
+    let lifted = bt2390_tonemap_ext(0.0, nits(1000.0), nits(100.0), Some(nits(0.1)));
     assert!(
         (lifted - 0.1).abs() < 1e-3,
         "bt2390_tonemap_ext(0.0, min=0.1) should lift black to 0.1 nits: got {lifted}"
@@ -241,7 +242,7 @@ fn filmic_spline_matches_darktable_rgb() {
         ];
 
         let cfg = filmic_config(config_name);
-        let spline = CompiledFilmicSpline::new(&cfg);
+        let spline = FilmicSpline::new(&cfg);
         let actual = spline.map_rgb(rgb_in);
 
         for i in 0..3 {
@@ -298,10 +299,10 @@ fn filmic_spline_strip_matches_darktable_rgb() {
 
     for (cfg_name, rows) in &by_cfg {
         let cfg = filmic_config(cfg_name);
-        let spline = CompiledFilmicSpline::new(&cfg);
+        let spline = FilmicSpline::new(&cfg);
         let inputs: Vec<[f32; 3]> = rows.iter().map(|(i, _)| *i).collect();
         let mut strip = inputs.clone();
-        spline.map_strip_simd(&mut strip);
+        spline.map_strip(&mut strip);
 
         for (i, (rgb_in, expected)) in rows.iter().enumerate() {
             for c in 0..3 {
@@ -360,7 +361,7 @@ fn bt2408_strip_matches_libplacebo_neutral_gray() {
     for ((c_bits, d_bits), rows) in &by_pair {
         let content = f32::from_bits(*c_bits);
         let display = f32::from_bits(*d_bits);
-        let tm = Bt2408Tonemapper::with_luma(content, display, LUMA_BT709);
+        let tm = Bt2408::new(nits(content), nits(display)).with_primaries(Primaries::Bt709);
 
         // Build a neutral-gray strip in content-normalized linear. For each
         // input_nits, the strip pixel is `[input_nits/content, ...]` so the
@@ -373,7 +374,7 @@ fn bt2408_strip_matches_libplacebo_neutral_gray() {
             })
             .collect();
         let mut strip = strip_in.clone();
-        tm.map_strip_simd(&mut strip);
+        tm.map_strip(&mut strip);
 
         for (i, (input_nits, expected_nits)) in rows.iter().enumerate() {
             // Strip output is display-normalized linear; convert back to nits.
@@ -423,7 +424,7 @@ fn filmic_spline_eval_matches_darktable() {
         let expected: f32 = cols[2].parse().unwrap();
 
         let cfg = filmic_config(config_name);
-        let spline = CompiledFilmicSpline::new(&cfg);
+        let spline = FilmicSpline::new(&cfg);
         let actual = spline.apply_spline(x);
 
         let err = (actual - expected).abs();
@@ -480,9 +481,9 @@ fn luminance_dot_products_match_libultrahdr() {
         let exp_2100: f32 = cols[5].parse().unwrap();
 
         let dot = |w: [f32; 3]| w[0] * r + w[1] * g + w[2] * b;
-        let act_srgb = dot(LUMA_BT709);
-        let act_p3 = dot(LUMA_P3);
-        let act_2100 = dot(LUMA_BT2020);
+        let act_srgb = dot(Primaries::Bt709.luma_weights());
+        let act_p3 = dot(Primaries::DisplayP3.luma_weights());
+        let act_2100 = dot(Primaries::Bt2020.luma_weights());
 
         // sRGB / BT.709: zentone uses 4-decimal weights vs libultrahdr's
         // 6-decimal. Allow an input-magnitude-scaled tolerance so we don't

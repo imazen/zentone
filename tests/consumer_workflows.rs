@@ -8,43 +8,38 @@ use zentone::*;
 // Every tonemapper configuration we ship
 // ============================================================================
 
+fn nits(v: f32) -> Nits {
+    Nits::new_positive_or_panic(v)
+}
+
 fn all_configs() -> Vec<(&'static str, Box<dyn ToneMap>)> {
     vec![
         ("Narkowicz", Box::new(ToneMapCurve::Narkowicz)),
         ("HableFilmic", Box::new(ToneMapCurve::HableFilmic)),
         ("AcesAp1", Box::new(ToneMapCurve::AcesAp1)),
         (
-            "Bt2390",
-            Box::new(ToneMapCurve::Bt2390 {
-                source_peak: 4.0,
-                target_peak: 1.0,
-            }),
+            "Bt2390_Rgb",
+            Box::new(Bt2390::rgb(nits(4000.0), nits(1000.0))),
         ),
         ("AgxDefault", Box::new(ToneMapCurve::Agx(AgxLook::Default))),
         ("AgxPunchy", Box::new(ToneMapCurve::Agx(AgxLook::Punchy))),
         ("AgxGolden", Box::new(ToneMapCurve::Agx(AgxLook::Golden))),
-        (
-            "Mobius",
-            Box::new(ToneMapCurve::Mobius {
-                source_peak: 4.0,
-                knee: 0.30,
-            }),
-        ),
+        ("Mobius", Box::new(Mobius::new(4.0, 0.30))),
         ("Clamp", Box::new(ToneMapCurve::Clamp)),
-        ("Bt2408", Box::new(Bt2408Tonemapper::new(4000.0, 1000.0))),
+        ("Bt2408", Box::new(Bt2408::new(nits(4000.0), nits(1000.0)))),
         (
             "Bt2408_MaxRgb",
-            Box::new(Bt2408Tonemapper::max_rgb(4000.0, 1000.0)),
+            Box::new(Bt2408::max_rgb(nits(4000.0), nits(1000.0))),
         ),
         (
             "Bt2408_Ictcp",
-            Box::new(Bt2408Tonemapper::ictcp(4000.0, 1000.0)),
+            Box::new(Bt2408::ictcp(nits(4000.0), nits(1000.0))),
         ),
-        ("Bt2446B", Box::new(Bt2446B::new(4000.0, 100.0))),
-        ("Bt2446C", Box::new(Bt2446C::new(4000.0, 100.0))),
+        ("Bt2446B", Box::new(Bt2446B::new(nits(4000.0), nits(100.0)))),
+        ("Bt2446C", Box::new(Bt2446C::new(nits(4000.0), nits(100.0)))),
         (
             "FilmicSpline",
-            Box::new(CompiledFilmicSpline::new(&FilmicSplineConfig::default())),
+            Box::new(FilmicSpline::new(&FilmicSplineConfig::default())),
         ),
     ]
 }
@@ -92,22 +87,10 @@ fn map_row_rgb_matches_map_rgb_all_configs() {
             chunk[2] = out[2];
         }
 
-        // AgX Punchy/Golden use pow_midp in SIMD vs libm::powf in scalar.
-        // The ~3 ULP pow difference gets amplified by the outset matrix
-        // (diagonal > 1.2) and can cross the [0,1] clamp boundary,
-        // causing up to ~0.04 divergence at the edge.
-        // AgX Punchy/Golden use pow_midp (SIMD) vs libm::powf (scalar).
-        // The pow difference gets amplified by the nonlinear pipeline
-        // (log2 + polynomial + pow + outset matrix), especially near
-        // the [0,1] clamp boundary. Accept wider tolerance for these.
-        let tol = if name.starts_with("Agx") && name != "AgxDefault" {
-            0.1
-        } else {
-            1e-5
-        };
         for (i, (a, b)) in via_row.iter().zip(via_manual.iter()).enumerate() {
-            assert!(
-                (a - b).abs() < tol,
+            assert_eq!(
+                a.to_bits(),
+                b.to_bits(),
                 "{name}: map_row vs map_rgb diverged at [{i}]: row={a}, manual={b}"
             );
         }
@@ -134,18 +117,10 @@ fn map_row_rgba_matches_map_rgb_and_preserves_alpha_all_configs() {
             // alpha untouched
         }
 
-        // AgX Punchy/Golden use pow_midp (SIMD) vs libm::powf (scalar).
-        // The pow difference gets amplified by the nonlinear pipeline
-        // (log2 + polynomial + pow + outset matrix), especially near
-        // the [0,1] clamp boundary. Accept wider tolerance for these.
-        let tol = if name.starts_with("Agx") && name != "AgxDefault" {
-            0.1
-        } else {
-            1e-5
-        };
         for (i, (a, b)) in via_row.iter().zip(via_manual.iter()).enumerate() {
-            assert!(
-                (a - b).abs() < tol,
+            assert_eq!(
+                a.to_bits(),
+                b.to_bits(),
                 "{name}: RGBA map_row vs map_rgb diverged at [{i}]: row={a}, manual={b}"
             );
         }
@@ -176,19 +151,10 @@ fn map_into_matches_map_row_all_configs() {
         let mut via_into = vec![0.0_f32; src.len()];
         tm.map_into(&src, &mut via_into, 3);
 
-        // map_into uses default trait impl (per-pixel scalar); map_row may use SIMD.
-        // AgX Punchy/Golden use pow_midp (SIMD) vs libm::powf (scalar).
-        // The pow difference gets amplified by the nonlinear pipeline
-        // (log2 + polynomial + pow + outset matrix), especially near
-        // the [0,1] clamp boundary. Accept wider tolerance for these.
-        let tol = if name.starts_with("Agx") && name != "AgxDefault" {
-            0.1
-        } else {
-            1e-5
-        };
         for (i, (a, b)) in via_row.iter().zip(via_into.iter()).enumerate() {
-            assert!(
-                (a - b).abs() < tol,
+            assert_eq!(
+                a.to_bits(),
+                b.to_bits(),
                 "{name}: map_into != map_row at [{i}]: {a} vs {b}"
             );
         }

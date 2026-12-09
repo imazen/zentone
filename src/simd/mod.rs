@@ -1,111 +1,83 @@
 //! SIMD-accelerated tone mapping kernels.
 //!
-//! Each curve has a single `#[archmage::magetypes(define(f32x8), ...)]`
-//! kernel that the macro expands into per-tier variants (AVX-512, AVX2+FMA,
-//! NEON, WASM128, scalar). `archmage::incant!` selects the best tier at
-//! runtime. Respects `#![forbid(unsafe_code)]`.
+//! Each curve operates on `&mut [[f32; 3]]` RGB strips and processes partial
+//! `< 8` tails through the exact same `f32x8` SIMD body, guaranteeing bit-exact
+//! parity across single-pixel `map_rgb`, partial tails, full strips, RGBA
+//! strips (`map_rgba_strip`), `map_row`, `map_into`, and `zenpixels-convert` DI.
+//! Respects `#![forbid(unsafe_code)]`.
 
 use archmage::incant;
 
 pub(crate) mod curves;
 
 // ============================================================================
-// Public dispatch — match on channel count, route to a magetypes _tier fn.
+// Strip dispatch — RGB `&mut [[f32; 3]]` only; RGBA delegates via `ToneMap`.
 // ============================================================================
 
-/// ITU-R BT.2390-12 §5.4.1 per-channel PQ-domain EETF strip kernel.
 #[inline]
-pub(crate) fn bt2390_row(row: &mut [f32], ch: usize, source_peak: f32, target_peak: f32) {
-    if !source_peak.is_finite()
-        || !target_peak.is_finite()
-        || source_peak <= 0.0
-        || target_peak <= 0.0
-    {
-        match ch {
-            3 => row.fill(0.0),
-            4 => {
-                for px in row.chunks_exact_mut(4) {
-                    px[0] = 0.0;
-                    px[1] = 0.0;
-                    px[2] = 0.0;
-                }
-            }
-            _ => {}
-        }
-        return;
-    }
-    let tm = crate::Bt2408Tonemapper::rgb(source_peak, target_peak);
-    let params = tm.simd_params();
-    curves::bt2390_pq_row(row, ch, &params);
+pub(crate) fn narkowicz_strip(strip: &mut [[f32; 3]]) {
+    incant!(
+        narkowicz_tier(strip.as_flattened_mut()),
+        [v4, v3, neon, wasm128, scalar]
+    );
 }
 
 #[inline]
-pub(crate) fn narkowicz_row(row: &mut [f32], ch: usize) {
-    match ch {
-        3 => incant!(narkowicz_3_tier(row), [v4, v3, neon, wasm128, scalar]),
-        4 => incant!(narkowicz_4_tier(row), [v4, v3, neon, wasm128, scalar]),
-        _ => {}
-    }
+pub(crate) fn hable_strip(strip: &mut [[f32; 3]]) {
+    incant!(
+        hable_tier(strip.as_flattened_mut()),
+        [v4, v3, neon, wasm128, scalar]
+    );
 }
 
 #[inline]
-pub(crate) fn hable_row(row: &mut [f32], ch: usize) {
-    match ch {
-        3 => incant!(hable_3_tier(row), [v4, v3, neon, wasm128, scalar]),
-        4 => incant!(hable_4_tier(row), [v4, v3, neon, wasm128, scalar]),
-        _ => {}
-    }
+pub(crate) fn aces_ap1_strip(strip: &mut [[f32; 3]]) {
+    incant!(aces_tier(strip), [v4, v3, neon, wasm128, scalar]);
 }
 
 #[inline]
-pub(crate) fn aces_ap1_row(row: &mut [f32], ch: usize) {
-    // ACES is a cross-channel matrix → per-pixel; the tier's target_feature
-    // context still lets LLVM auto-vectorize the rational polynomial.
-    match ch {
-        3 => incant!(aces_3_tier(row), [v4, v3, neon, wasm128, scalar]),
-        4 => incant!(aces_4_tier(row), [v4, v3, neon, wasm128, scalar]),
-        _ => {}
-    }
-}
-
-#[inline]
-pub(crate) fn agx_row(row: &mut [f32], ch: usize, look: crate::AgxLook) {
-    // Encode look as (slope, power, saturation) tuples for SIMD dispatch.
-    // None = Default (no look), Some(_) carries Punchy/Golden parameters.
+pub(crate) fn agx_strip(strip: &mut [[f32; 3]], look: crate::AgxLook) {
     let params: Option<([f32; 3], [f32; 3], [f32; 3])> = match look {
         crate::AgxLook::Default => None,
         crate::AgxLook::Punchy => Some(([1.0, 1.0, 1.0], [1.35, 1.35, 1.35], [1.4, 1.4, 1.4])),
         crate::AgxLook::Golden => Some(([1.0, 0.9, 0.5], [0.8, 0.8, 0.8], [1.3, 1.3, 1.3])),
     };
     // AgX kernel uses f32x8::log2_midp / pow_midp which require F32x8Convert.
-    // V4 (AVX-512) doesn't implement F32x8Convert for the f32x8 type, so the
-    // chunk-of-8 SIMD path runs on V3 (AVX2). AVX-512 CPUs also support AVX2,
-    // so this only changes which tier the dispatcher picks — never user-
-    // visible. The `agx_*_tier` wrappers do the gather/scatter outside the
-    // tier context and call the magetypes-generated kernel via `incant!`.
-    match ch {
-        3 => agx_3_tier(row, params),
-        4 => agx_4_tier(row, params),
-        _ => {}
+    // V4 (AVX-512) doesn't implement F32x8Convert for f32x8, so AgX runs on V3
+    // (AVX2) on x86_64. Every chunk (including partial `< 8` tails) goes through
+    // the exact same `agx_kernel_8` body for 0-bit-diff parity.
+    for chunk in strip.chunks_mut(8) {
+        let mut ra = [0.0_f32; 8];
+        let mut ga = [0.0_f32; 8];
+        let mut ba = [0.0_f32; 8];
+        for (i, px) in chunk.iter().enumerate() {
+            ra[i] = px[0].max(0.0);
+            ga[i] = px[1].max(0.0);
+            ba[i] = px[2].max(0.0);
+        }
+        let (ro, go, bo) = incant!(
+            agx_kernel_8(ra, ga, ba, params),
+            [v3, neon, wasm128, scalar]
+        );
+        for (i, px) in chunk.iter_mut().enumerate() {
+            px[0] = ro[i];
+            px[1] = go[i];
+            px[2] = bo[i];
+        }
     }
 }
 
 // ============================================================================
-// Narkowicz — `x * (a*x + b) / (x * (c*x + d) + e)`, RGB and RGBA.
+// Narkowicz — `x * (a*x + b) / (x * (c*x + d) + e)`
 // ============================================================================
 
-// Pre-clamp x to [0, X_MAX] before the rational. This matches the scalar
-// `filmic_narkowicz` early-out for x <= 0 and x > 65536 (where the curve
-// has saturated well past 1.0 anyway) and prevents x*x overflowing to Inf
-// for huge inputs (which would yield Inf/Inf = NaN). The final `.min(one)`
-// would mask NaN to 1.0 on x86 SSE/AVX (returns 2nd operand on NaN) but
-// NOT on ARM NEON (`vminq_f32` propagates NaN), so without this pre-clamp
-// the NEON path fails the bruteforce_robustness test on f32::MAX-class
-// inputs. 65536 is well past the asymptote (≈1.033, clamped to 1.0).
+// Pre-clamp x to [0, X_MAX] before the rational so `x*x` cannot overflow to
+// Inf/Inf = NaN for huge inputs. Using `simd_gt(zero)` + `blend` makes NaN
+// inputs map deterministically to `0.0` on ARM NEON as well as x86/WASM/scalar.
 const NARKOWICZ_X_MAX: f32 = 65536.0;
 
 #[archmage::magetypes(define(f32x8), v4(cfg(avx512)), v3, neon, wasm128, scalar)]
-fn narkowicz_3_tier(token: Token, row: &mut [f32]) {
+fn narkowicz_tier(token: Token, data: &mut [f32]) {
     let a = f32x8::splat_t(token, 2.51);
     let b = f32x8::splat_t(token, 0.03);
     let c = f32x8::splat_t(token, 2.43);
@@ -114,63 +86,35 @@ fn narkowicz_3_tier(token: Token, row: &mut [f32]) {
     let zero = f32x8::zero_t(token);
     let one = f32x8::splat_t(token, 1.0);
     let xmax = f32x8::splat_t(token, NARKOWICZ_X_MAX);
-    let (chunks, tail) = f32x8::partition_slice_mut_t(token, row);
-    for chunk in chunks.iter_mut() {
-        let x = f32x8::load_t(token, chunk).max(zero).min(xmax);
-        (x * (a * x + b) / (x * (c * x + d) + e))
-            .max(zero)
-            .min(one)
-            .store(chunk);
-    }
-    for v in tail.iter_mut() {
-        *v = crate::curves::filmic_narkowicz(*v);
-    }
-}
 
-#[archmage::magetypes(define(f32x8), v4(cfg(avx512)), v3, neon, wasm128, scalar)]
-fn narkowicz_4_tier(token: Token, row: &mut [f32]) {
-    let a = f32x8::splat_t(token, 2.51);
-    let b = f32x8::splat_t(token, 0.03);
-    let c = f32x8::splat_t(token, 2.43);
-    let d = f32x8::splat_t(token, 0.59);
-    let e = f32x8::splat_t(token, 0.14);
-    let zero = f32x8::zero_t(token);
-    let one = f32x8::splat_t(token, 1.0);
-    let xmax = f32x8::splat_t(token, NARKOWICZ_X_MAX);
-    let (chunks, tail) = f32x8::partition_slice_mut_t(token, row);
+    let (chunks, tail) = f32x8::partition_slice_mut_t(token, data);
     for chunk in chunks.iter_mut() {
-        let alphas = [chunk[3], chunk[7]];
-        let x = f32x8::load_t(token, chunk).max(zero).min(xmax);
-        (x * (a * x + b) / (x * (c * x + d) + e))
-            .max(zero)
-            .min(one)
-            .store(chunk);
-        chunk[3] = alphas[0];
-        chunk[7] = alphas[1];
+        let v_raw = f32x8::load_t(token, chunk);
+        let pos = v_raw.simd_gt(zero);
+        let x = f32x8::blend(pos, v_raw, zero).min(xmax);
+        let r = (x * (a * x + b) / (x * (c * x + d) + e)).max(zero).min(one);
+        f32x8::blend(pos, r, zero).store(chunk);
     }
-    for c in tail.chunks_exact_mut(4) {
-        c[0] = crate::curves::filmic_narkowicz(c[0]);
-        c[1] = crate::curves::filmic_narkowicz(c[1]);
-        c[2] = crate::curves::filmic_narkowicz(c[2]);
+    if !tail.is_empty() {
+        let mut buf = [0.0_f32; 8];
+        buf[..tail.len()].copy_from_slice(tail);
+        let v_raw = f32x8::load_t(token, &buf);
+        let pos = v_raw.simd_gt(zero);
+        let x = f32x8::blend(pos, v_raw, zero).min(xmax);
+        let r = (x * (a * x + b) / (x * (c * x + d) + e)).max(zero).min(one);
+        let out = f32x8::blend(pos, r, zero).to_array();
+        tail.copy_from_slice(&out[..tail.len()]);
     }
 }
 
 // ============================================================================
-// Hable filmic — rational polynomial with white-point scale, RGB and RGBA.
+// Hable filmic — rational polynomial with white-point scale
 // ============================================================================
 
-// Pre-clamp `x*EXPOSURE_BIAS` to a safe range. Without this, huge inputs
-// (>~1e19) cause `x * (A*x + ...)` to overflow to +Inf in both numerator
-// and denominator, yielding Inf/Inf = NaN. On x86 the trailing `.min(one)`
-// hides the NaN by returning the second operand, but ARM NEON's
-// `vminq_f32` propagates NaN — so the bruteforce_robustness test fails on
-// aarch64 for f32::MAX-class inputs. The Hable curve saturates well below
-// x = 11.2 (the white point), so any cap >> that is safe; 65536 is the
-// same cap used for Narkowicz and well within f32 squaring headroom.
 const HABLE_X_MAX: f32 = 65536.0;
 
 #[archmage::magetypes(define(f32x8), v4(cfg(avx512)), v3, neon, wasm128, scalar)]
-fn hable_3_tier(token: Token, row: &mut [f32]) {
+fn hable_tier(token: Token, data: &mut [f32]) {
     let a = f32x8::splat_t(token, 0.15);
     let bv = f32x8::splat_t(token, 0.50);
     let cb = f32x8::splat_t(token, 0.05);
@@ -187,7 +131,8 @@ fn hable_3_tier(token: Token, row: &mut [f32]) {
     let zero = f32x8::zero_t(token);
     let one = f32x8::splat_t(token, 1.0);
     let xmax = f32x8::splat_t(token, HABLE_X_MAX);
-    let (chunks, tail) = f32x8::partition_slice_mut_t(token, row);
+
+    let (chunks, tail) = f32x8::partition_slice_mut_t(token, data);
     for chunk in chunks.iter_mut() {
         let v_raw = f32x8::load_t(token, chunk);
         let pos = v_raw.simd_gt(zero);
@@ -196,97 +141,36 @@ fn hable_3_tier(token: Token, row: &mut [f32]) {
         let r = ((x * (a * x + cb) + de) / (x * (a * x + bv) + df) - ef) * ws;
         f32x8::blend(pos, r.min(one), zero).store(chunk);
     }
-    for v in tail.iter_mut() {
-        *v = crate::curves::hable_filmic(*v);
-    }
-}
-
-#[archmage::magetypes(define(f32x8), v4(cfg(avx512)), v3, neon, wasm128, scalar)]
-fn hable_4_tier(token: Token, row: &mut [f32]) {
-    let a = f32x8::splat_t(token, 0.15);
-    let bv = f32x8::splat_t(token, 0.50);
-    let cb = f32x8::splat_t(token, 0.05);
-    let de = f32x8::splat_t(token, 0.004);
-    let df = f32x8::splat_t(token, 0.06);
-    let ef = f32x8::splat_t(token, 0.02 / 0.30);
-    let exp = f32x8::splat_t(token, 2.0);
-    let ws = f32x8::splat_t(token, {
-        const fn p(x: f32) -> f32 {
-            ((x * (0.15 * x + 0.05) + 0.004) / (x * (0.15 * x + 0.50) + 0.06)) - 0.02 / 0.30
-        }
-        1.0 / p(11.2)
-    });
-    let zero = f32x8::zero_t(token);
-    let one = f32x8::splat_t(token, 1.0);
-    let xmax = f32x8::splat_t(token, HABLE_X_MAX);
-    let (chunks, tail) = f32x8::partition_slice_mut_t(token, row);
-    for chunk in chunks.iter_mut() {
-        let alphas = [chunk[3], chunk[7]];
-        let v_raw = f32x8::load_t(token, chunk);
+    if !tail.is_empty() {
+        let mut buf = [0.0_f32; 8];
+        buf[..tail.len()].copy_from_slice(tail);
+        let v_raw = f32x8::load_t(token, &buf);
         let pos = v_raw.simd_gt(zero);
         let v = f32x8::blend(pos, v_raw, zero).min(xmax);
         let x = v * exp;
         let r = ((x * (a * x + cb) + de) / (x * (a * x + bv) + df) - ef) * ws;
-        f32x8::blend(pos, r.min(one), zero).store(chunk);
-        chunk[3] = alphas[0];
-        chunk[7] = alphas[1];
-    }
-    for c in tail.chunks_exact_mut(4) {
-        c[0] = crate::curves::hable_filmic(c[0]);
-        c[1] = crate::curves::hable_filmic(c[1]);
-        c[2] = crate::curves::hable_filmic(c[2]);
+        let out = f32x8::blend(pos, r.min(one), zero).to_array();
+        tail.copy_from_slice(&out[..tail.len()]);
     }
 }
 
 // ============================================================================
-// ACES AP1 — cross-channel matrix, processed per-pixel. Lifted into the
-// tier-specific target_feature context so LLVM auto-vectorizes the polynomial
-// inside aces_ap1.
+// ACES AP1 — cross-channel matrix, processed per-pixel inside tier context.
 // ============================================================================
 
 #[archmage::magetypes(define(f32x8), v4(cfg(avx512)), v3, neon, wasm128, scalar)]
-fn aces_3_tier(_token: Token, row: &mut [f32]) {
-    for c in row.chunks_exact_mut(3) {
-        let o = crate::curves::aces_ap1([c[0], c[1], c[2]]);
-        c[0] = o[0];
-        c[1] = o[1];
-        c[2] = o[2];
-    }
-}
-
-#[archmage::magetypes(define(f32x8), v4(cfg(avx512)), v3, neon, wasm128, scalar)]
-fn aces_4_tier(_token: Token, row: &mut [f32]) {
-    for c in row.chunks_exact_mut(4) {
-        let o = crate::curves::aces_ap1([c[0], c[1], c[2]]);
-        c[0] = o[0];
-        c[1] = o[1];
-        c[2] = o[2];
+fn aces_tier(_token: Token, strip: &mut [[f32; 3]]) {
+    for px in strip.iter_mut() {
+        *px = crate::curves::aces_ap1(*px);
     }
 }
 
 // ============================================================================
 // AgX — 8-pixel SOA kernel with vectorized log2 + polynomial + optional look.
-//
-// Note: AgX uses `f32x8::log2_midp` and `f32x8::pow_midp` which require the
-// `F32x8Convert` trait. AVX-512 (V4) doesn't implement that for the f32x8
-// type, so AgX skips V4 and runs on V3 (AVX2) on x86. AVX-512-capable CPUs
-// still support AVX2, so this is a no-op on the user side — the dispatcher
-// just picks the V3 path.
 // ============================================================================
 
-/// Recover the AgxLook from optional params (used by the scalar tail loop).
-fn params_to_look(params: Option<([f32; 3], [f32; 3], [f32; 3])>) -> crate::AgxLook {
-    match params {
-        None => crate::AgxLook::Default,
-        Some(([1.0, 1.0, 1.0], [1.35, 1.35, 1.35], [1.4, 1.4, 1.4])) => crate::AgxLook::Punchy,
-        Some(_) => crate::AgxLook::Golden,
-    }
-}
-
 /// Process 8 SOA RGB pixels through the full AgX pipeline:
-/// inset → log2 → contrast → look → outset → clamp.
-///
-/// `params == None` skips the look step (Default look).
+/// inset → log2 → contrast → look → outset → clamp → 2.2 display EOTF.
 #[archmage::magetypes(define(f32x8), v3, neon, wasm128, scalar)]
 fn agx_kernel_8(
     token: Token,
@@ -409,66 +293,4 @@ fn agx_kernel_8(
     );
 
     (or.to_array(), og.to_array(), ob.to_array())
-}
-
-#[inline]
-fn agx_3_tier(row: &mut [f32], params: Option<([f32; 3], [f32; 3], [f32; 3])>) {
-    let look = params_to_look(params);
-    let mut iter = row.chunks_exact_mut(24);
-    for chunk in &mut iter {
-        let mut ra = [0.0_f32; 8];
-        let mut ga = [0.0_f32; 8];
-        let mut ba = [0.0_f32; 8];
-        for i in 0..8 {
-            ra[i] = chunk[i * 3].max(0.0);
-            ga[i] = chunk[i * 3 + 1].max(0.0);
-            ba[i] = chunk[i * 3 + 2].max(0.0);
-        }
-        let (ro, go, bo) = incant!(
-            agx_kernel_8(ra, ga, ba, params),
-            [v3, neon, wasm128, scalar]
-        );
-        for i in 0..8 {
-            chunk[i * 3] = ro[i];
-            chunk[i * 3 + 1] = go[i];
-            chunk[i * 3 + 2] = bo[i];
-        }
-    }
-    for c in iter.into_remainder().chunks_exact_mut(3) {
-        let out = crate::curves::agx_tonemap([c[0], c[1], c[2]], look);
-        c[0] = out[0];
-        c[1] = out[1];
-        c[2] = out[2];
-    }
-}
-
-#[inline]
-fn agx_4_tier(row: &mut [f32], params: Option<([f32; 3], [f32; 3], [f32; 3])>) {
-    let look = params_to_look(params);
-    let mut iter = row.chunks_exact_mut(32);
-    for chunk in &mut iter {
-        let mut ra = [0.0_f32; 8];
-        let mut ga = [0.0_f32; 8];
-        let mut ba = [0.0_f32; 8];
-        for i in 0..8 {
-            ra[i] = chunk[i * 4].max(0.0);
-            ga[i] = chunk[i * 4 + 1].max(0.0);
-            ba[i] = chunk[i * 4 + 2].max(0.0);
-        }
-        let (ro, go, bo) = incant!(
-            agx_kernel_8(ra, ga, ba, params),
-            [v3, neon, wasm128, scalar]
-        );
-        for i in 0..8 {
-            chunk[i * 4] = ro[i];
-            chunk[i * 4 + 1] = go[i];
-            chunk[i * 4 + 2] = bo[i];
-        }
-    }
-    for c in iter.into_remainder().chunks_exact_mut(4) {
-        let out = crate::curves::agx_tonemap([c[0], c[1], c[2]], look);
-        c[0] = out[0];
-        c[1] = out[1];
-        c[2] = out[2];
-    }
 }
