@@ -770,21 +770,25 @@ pub fn normalized_linear_to_hlg_row_with_mode(
 /// Encode a display-linear HDR [`PixelView`](zenpixels::PixelView)
 /// (`RGBF32`/`RGBAF32`, `1.0 = content_peak_nits`) to an HLG `RGB16`
 /// [`PixelBuf`](zenpixels::PixelBuf) in one call — the `PixelBuf`-level
-/// companion to [`normalized_linear_to_hlg_row`]. Applies the BT.2100 inverse
-/// OOTF + HLG OETF (the same `Exact` kernel) row-by-row, quantizes to
-/// native-endian `u16` (round-to-nearest, clamped), and drops alpha. Returns
-/// `None` for non-`{RGB,RGBA}F32`-Linear input.
+/// companion to [`normalized_linear_to_hlg_row`].
+///
+/// Inspects input [`Primaries`](zenpixels::Primaries): BT.2020 passes straight
+/// through, BT.709 and Display P3 are converted to BT.2020 in linear light
+/// before the BT.2100 inverse OOTF + HLG OETF, and unsupported/unknown
+/// primaries return `None`. Quantizes to native-endian `u16` (round-to-nearest,
+/// clamped) and drops alpha. Returns `None` for non-`{RGB,RGBA}F32`-Linear
+/// input.
 ///
 /// The output format is [`PixelFormat::RGB16_BT2100_HLG_SCENE`](zenpixels::PixelFormat::RGB16_BT2100_HLG_SCENE)
-/// (BT.2020 primaries, HLG transfer, full-range CICP 9/18/0). Gated on the
-/// `zenpixels` feature so the core stays container-agnostic.
+/// (BT.2020 primaries, HLG transfer, full-range CICP 9/18/0). For full
+/// container/transfer/gain-map pipelines, use `zenpixels-convert`.
 #[cfg(feature = "zenpixels")]
 pub fn normalized_linear_to_hlg_buffer(
     src: zenpixels::PixelView<'_>,
     display_peak_nits: f32,
     content_peak_nits: f32,
 ) -> Option<zenpixels::PixelBuf> {
-    use zenpixels::{PixelFormat, SampleLayout, Transfer};
+    use zenpixels::{PixelFormat, Primaries, SampleLayout, Transfer};
     let fmt = src.format();
     let channels: u8 = if fmt.layout() == SampleLayout::RGBF32 {
         3
@@ -796,6 +800,12 @@ pub fn normalized_linear_to_hlg_buffer(
     if fmt.transfer() != Some(Transfer::Linear) {
         return None;
     }
+    let to_bt2020: Option<&[[f32; 3]; 3]> = match fmt.primaries() {
+        Some(Primaries::Bt2020) => None,
+        Some(Primaries::Bt709) => Some(&crate::gamut::BT709_TO_BT2020),
+        Some(Primaries::DisplayP3) => Some(&crate::gamut::P3_TO_BT2020),
+        _ => return None,
+    };
     let (w, h) = (src.width(), src.height());
     let row_floats = w as usize * channels as usize;
     let mut row_buf = alloc::vec::Vec::with_capacity(row_floats);
@@ -807,6 +817,9 @@ pub fn normalized_linear_to_hlg_buffer(
                 .chunks_exact(4)
                 .map(|c| f32::from_ne_bytes([c[0], c[1], c[2], c[3]])),
         );
+        if let Some(m) = to_bt2020 {
+            crate::gamut::apply_matrix_row(m, &mut row_buf, channels);
+        }
         normalized_linear_to_hlg_row(&mut row_buf, channels, display_peak_nits, content_peak_nits);
         for px in row_buf.chunks_exact(channels as usize) {
             for &c in &px[..3] {
@@ -1319,10 +1332,36 @@ mod hlg_buffer_tests {
         assert_eq!(got.as_slice(), want.as_slice());
     }
 
-    /// Non-`{RGB,RGBA}F32`-Linear input is rejected.
+    /// Non-`{RGB,RGBA}F32`-Linear input and unknown primaries are rejected;
+    /// BT.709 input is converted to BT.2020 before BT.2100 HLG encoding.
     #[test]
     fn buffer_encoder_rejects_non_linear_f32() {
         let buf = PixelBuf::from_bytes(alloc::vec![0u8; 4], 2, 2, PixelFormat::GRAY8_SRGB).unwrap();
         assert!(normalized_linear_to_hlg_buffer(buf.as_view(), 1000.0, 203.0).is_none());
+
+        let unknown_fmt = PixelFormat::RGBF32_LINEAR
+            .with_primaries(zenpixels::Primaries::Unknown)
+            .unwrap();
+        let unknown = PixelBuf::from_samples(alloc::vec![0.5f32; 3], 1, 1, unknown_fmt).unwrap();
+        assert!(normalized_linear_to_hlg_buffer(unknown.as_view(), 1000.0, 203.0).is_none());
+
+        // Saturated BT.709 red must differ from raw BT.2020 red after gamut conversion.
+        let red_709 = PixelBuf::from_samples(
+            alloc::vec![1.0f32, 0.0, 0.0],
+            1,
+            1,
+            PixelFormat::RGBF32_LINEAR,
+        )
+        .unwrap();
+        let bt2020_fmt = PixelFormat::RGBF32_LINEAR
+            .with_primaries(zenpixels::Primaries::Bt2020)
+            .unwrap();
+        let red_2020 =
+            PixelBuf::from_samples(alloc::vec![1.0f32, 0.0, 0.0], 1, 1, bt2020_fmt).unwrap();
+        let out_709 = normalized_linear_to_hlg_buffer(red_709.as_view(), 1000.0, 1000.0).unwrap();
+        let out_2020 = normalized_linear_to_hlg_buffer(red_2020.as_view(), 1000.0, 1000.0).unwrap();
+        let b709: Vec<u8> = out_709.rows().flat_map(|r| r.iter().copied()).collect();
+        let b2020: Vec<u8> = out_2020.rows().flat_map(|r| r.iter().copied()).collect();
+        assert_ne!(b709, b2020, "BT.709 red must convert to BT.2020 primaries");
     }
 }

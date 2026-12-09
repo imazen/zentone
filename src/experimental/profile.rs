@@ -43,23 +43,45 @@ pub struct ProfileToneCurve {
 
 impl ProfileToneCurve {
     /// Build from raw DNG tone curve data (`n_points` × 2 floats,
-    /// `[x0, y0, x1, y1, …]`). Returns `None` if there are fewer than 2 points.
+    /// `[x0, y0, x1, y1, …]`). Returns `None` if `tc_data` has odd length,
+    /// fewer than 2 points, non-finite entries, or decreasing `x` coordinates.
+    ///
+    /// Evaluates a $C^2$ natural cubic spline matching the Adobe DNG
+    /// `ProfileToneCurve` (tag 50940) `dng_spline_solver` over `[0, 1]`.
     pub fn from_xy_pairs(tc_data: &[f32]) -> Option<Self> {
+        if !tc_data.len().is_multiple_of(2) {
+            return None;
+        }
         let n_points = tc_data.len() / 2;
         if n_points < 2 {
             return None;
         }
         // Reject NaN/Inf in control points — these would corrupt the LUT.
-        if tc_data[..n_points * 2].iter().any(|v| !v.is_finite()) {
+        if tc_data.iter().any(|v| !v.is_finite()) {
             return None;
         }
-        let points: Vec<(f32, f32)> = (0..n_points)
-            .map(|i| (tc_data[i * 2], tc_data[i * 2 + 1]))
-            .collect();
+        let mut points: Vec<(f64, f64)> = Vec::with_capacity(n_points);
+        for i in 0..n_points {
+            let x = f64::from(tc_data[i * 2]);
+            let y = f64::from(tc_data[i * 2 + 1]);
+            if let Some(&(prev_x, _)) = points.last() {
+                if x < prev_x {
+                    return None;
+                }
+                if x == prev_x {
+                    continue;
+                }
+            }
+            points.push((x, y));
+        }
+        if points.len() < 2 {
+            return None;
+        }
+        let slopes = solve_natural_cubic_spline(&points);
         let lut: Vec<f32> = (0..=LUT_SIZE)
             .map(|i| {
-                let x = i as f32 / LUT_SIZE as f32;
-                interpolate_curve(&points, x)
+                let x = i as f64 / LUT_SIZE as f64;
+                eval_cubic_spline(&points, &slopes, x).clamp(0.0, 1.0) as f32
             })
             .collect();
         Some(Self { lut })
@@ -157,18 +179,52 @@ impl ToneMap for ProfileLuminance<'_> {
     }
 }
 
-fn interpolate_curve(points: &[(f32, f32)], x: f32) -> f32 {
-    if points.is_empty() {
-        return x;
+/// Solve natural cubic spline second derivatives (`m[i] = S''(x_i)`) via the
+/// Thomas tridiagonal algorithm (matching Adobe DNG SDK `dng_spline_solver`).
+fn solve_natural_cubic_spline(points: &[(f64, f64)]) -> Vec<f64> {
+    let n = points.len();
+    let mut s = alloc::vec![0.0_f64; n];
+    if n <= 2 {
+        return s;
     }
+    let m = n - 2;
+    let mut a = alloc::vec![0.0_f64; m];
+    let mut b = alloc::vec![0.0_f64; m];
+    let mut c = alloc::vec![0.0_f64; m];
+    let mut d = alloc::vec![0.0_f64; m];
+    for i in 0..m {
+        let h0 = points[i + 1].0 - points[i].0;
+        let h1 = points[i + 2].0 - points[i + 1].0;
+        a[i] = h0;
+        b[i] = 2.0 * (h0 + h1);
+        c[i] = h1;
+        d[i] =
+            6.0 * ((points[i + 2].1 - points[i + 1].1) / h1 - (points[i + 1].1 - points[i].1) / h0);
+    }
+    // Forward elimination.
+    for i in 1..m {
+        let w = a[i] / b[i - 1];
+        b[i] -= w * c[i - 1];
+        d[i] -= w * d[i - 1];
+    }
+    // Back substitution.
+    s[m] = d[m - 1] / b[m - 1];
+    for i in (0..m - 1).rev() {
+        s[i + 1] = (d[i] - c[i] * s[i + 2]) / b[i];
+    }
+    s
+}
+
+fn eval_cubic_spline(points: &[(f64, f64)], s: &[f64], x: f64) -> f64 {
     if x <= points[0].0 {
         return points[0].1;
     }
-    if x >= points[points.len() - 1].0 {
-        return points[points.len() - 1].1;
+    let last = points.len() - 1;
+    if x >= points[last].0 {
+        return points[last].1;
     }
     let mut lo = 0;
-    let mut hi = points.len() - 1;
+    let mut hi = last;
     while hi - lo > 1 {
         let mid = (lo + hi) / 2;
         if points[mid].0 <= x {
@@ -177,12 +233,12 @@ fn interpolate_curve(points: &[(f32, f32)], x: f32) -> f32 {
             hi = mid;
         }
     }
-    let dx = points[hi].0 - points[lo].0;
-    if dx <= 0.0 {
-        return points[lo].1;
-    }
-    let t = (x - points[lo].0) / dx;
-    points[lo].1 * (1.0 - t) + points[hi].1 * t
+    let h = points[hi].0 - points[lo].0;
+    let a = (points[hi].0 - x) / h;
+    let b = (x - points[lo].0) / h;
+    a * points[lo].1
+        + b * points[hi].1
+        + ((a * a * a - a) * s[lo] + (b * b * b - b) * s[hi]) * (h * h) / 6.0
 }
 
 #[cfg(test)]
@@ -358,6 +414,19 @@ mod tests {
         assert!(
             neg.iter().all(|&v| (0.0..=1.0).contains(&v)),
             "negative channel leaked unclamped: {neg:?}"
+        );
+        // Reject odd-length and unsorted x control points.
+        assert!(ProfileToneCurve::from_xy_pairs(&[0.0, 0.0, 0.5]).is_none());
+        assert!(
+            ProfileToneCurve::from_xy_pairs(&[0.0, 0.0, 0.7, 0.5, 0.3, 0.8, 1.0, 1.0]).is_none()
+        );
+        // Sparse 3-point curve uses smooth C^2 natural cubic spline (not piecewise linear kink).
+        let sparse = ProfileToneCurve::from_xy_pairs(&[0.0, 0.0, 0.5, 0.25, 1.0, 1.0]).unwrap();
+        let left_slope = (sparse.eval(0.5) - sparse.eval(0.49)) / 0.01;
+        let right_slope = (sparse.eval(0.51) - sparse.eval(0.5)) / 0.01;
+        assert!(
+            (right_slope - left_slope).abs() < 0.08,
+            "slope kink at 0.5: left={left_slope}, right={right_slope}"
         );
     }
 }
