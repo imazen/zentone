@@ -86,7 +86,13 @@ jobs:
           targets: wasm32-unknown-unknown, wasm32-wasip1
 
       - name: Install wasmtime
-        run: curl https://wasmtime.dev/install.sh -sSf | bash && echo "$HOME/.wasmtime/bin" >> "$GITHUB_PATH"
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VER=$(gh api repos/bytecodealliance/wasmtime/releases/latest --jq .tag_name)
+          curl -fsSL https://wasmtime.dev/install.sh | bash -s -- --version "$VER"
+          echo "$HOME/.wasmtime/bin" >> "$GITHUB_PATH"
+          "$HOME/.wasmtime/bin/wasmtime" --version
 
       - name: Check wasm32-unknown-unknown (no default features)
         run: cargo check --target wasm32-unknown-unknown --no-default-features
