@@ -432,9 +432,14 @@ impl<T: LumaToneMap> LumaGainMapSplitter<T> {
             let y_hdr = wr * cr + wg * cg + wb * cb;
             let y_sdr = self.curve.map_luma(y_hdr).clamp(0.0, 1.0);
 
-            // Choose gain from the luma ratio. Both offsets prevent 0/0
-            // at black and align with ultrahdr `compute_luminance_gainmap`.
-            let raw_log2 = log2f((y_hdr + a) / (y_sdr + b));
+            // Choose gain from the luma ratio. Guard 0/0 when both offsets are 0.
+            let num = y_hdr + a;
+            let den = y_sdr + b;
+            let raw_log2 = if num <= 0.0 && den <= 0.0 {
+                0.0
+            } else {
+                log2f(num.max(f32::MIN_POSITIVE) / den.max(f32::MIN_POSITIVE))
+            };
             if raw_log2 < st.observed_min_log2 {
                 st.observed_min_log2 = raw_log2;
             }
@@ -450,8 +455,8 @@ impl<T: LumaToneMap> LumaGainMapSplitter<T> {
             let d1 = (cg + a) / m - b;
             let d2 = (cb + a) / m - b;
 
-            // Inverse crosstalk to recover original chromaticity.
-            let (s0, s1, s2) = if has_ct {
+            // Inverse crosstalk to recover original chromaticity (guard α = 1/3 pole).
+            let (s0, s1, s2) = if has_ct && (1.0 - 3.0 * alpha).abs() >= 1e-6 {
                 let inv_a = -alpha / (1.0 - 3.0 * alpha);
                 let id = 1.0 - 2.0 * inv_a;
                 (

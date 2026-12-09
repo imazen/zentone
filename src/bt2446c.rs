@@ -152,9 +152,13 @@ impl Bt2446C {
             return rgb;
         }
         // The 3×3 crosstalk matrix with parameter α has inverse with
-        // parameter −α/(1−3α) when 3α ≠ 1. For small α this is accurate.
+        // parameter −α/(1−3α) when 3α ≠ 1. Guard the α = 1/3 singularity.
         let a = self.alpha;
-        let inv_a = -a / (1.0 - 3.0 * a);
+        let denom = 1.0 - 3.0 * a;
+        if denom.abs() < 1e-6 {
+            return rgb;
+        }
+        let inv_a = -a / denom;
         let d = 1.0 - 2.0 * inv_a;
         [
             d * rgb[0] + inv_a * rgb[1] + inv_a * rgb[2],
@@ -249,6 +253,10 @@ impl ToneMap for Bt2446C {
             (sdr[1] * inv_sdr).clamp(0.0, 1.09),
             (sdr[2] * inv_sdr).clamp(0.0, 1.09),
         ]
+    }
+
+    fn map_row(&self, row: &mut [f32], channels: u8) {
+        crate::tone_map::map_row_via_strip_simd(self, row, channels);
     }
 
     fn map_strip_simd(&self, strip: &mut [[f32; 3]]) {

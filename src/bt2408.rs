@@ -80,7 +80,6 @@ pub struct Bt2408Tonemapper {
     inv_one_minus_ks: f32,
     one_minus_ks: f32,
     normalizer: f32,
-    inv_display_max: f32,
     content_max_nits: f32,
     display_max_nits: f32,
     luma: [f32; 3],
@@ -137,8 +136,8 @@ impl Bt2408Tonemapper {
         // Step 2: minLum (b) and maxLum in normalized PQ domain
         let min_lum = (pq_oetf(0.0) - content_min_pq) * inv_content_range_pq;
         let max_lum = (pq_oetf(display_max_nits / 10000.0) - content_min_pq) * inv_content_range_pq;
-        // Step 2: KS = 1.5 * maxLum - 0.5
-        let ks = 1.5 * max_lum - 0.5;
+        // Step 2: KS = max(0, 1.5 * maxLum - 0.5)
+        let ks = (1.5 * max_lum - 0.5).max(0.0);
         Self {
             content_min_pq,
             content_range_pq,
@@ -149,7 +148,6 @@ impl Bt2408Tonemapper {
             inv_one_minus_ks: 1.0 / (1.0 - ks).max(1e-6),
             one_minus_ks: 1.0 - ks,
             normalizer: content_max_nits / display_max_nits,
-            inv_display_max: 1.0 / display_max_nits,
             content_max_nits,
             display_max_nits,
             luma,
@@ -245,13 +243,15 @@ impl Bt2408Tonemapper {
         let e4 = e3 * self.content_range_pq + self.content_min_pq;
         let d4 = pq_eotf(e4) * 10000.0;
 
-        // Convert to scale factor for YRGB application
+        // Convert to scale factor for YRGB application.
+        // Below `1e-6` nits, EETF is linear identity (`d4 == luma_nits`), so the
+        // continuous gain limit as `luma_nits -> 0+` is `1.0 * normalizer`.
         let new_luminance = d4.min(self.display_max_nits).max(0.0);
         let min_luminance = 1e-6;
         if luma_nits <= min_luminance {
-            new_luminance * self.inv_display_max
+            self.normalizer
         } else {
-            (new_luminance / luma_nits.max(min_luminance)) * self.normalizer
+            (new_luminance / luma_nits) * self.normalizer
         }
     }
 }
@@ -265,7 +265,6 @@ impl Bt2408Tonemapper {
             luma: self.luma,
             content_max_nits: self.content_max_nits,
             display_max_nits: self.display_max_nits,
-            inv_display_max: self.inv_display_max,
             content_min_pq: self.content_min_pq,
             content_range_pq: self.content_range_pq,
             inv_content_range_pq: self.inv_content_range_pq,
@@ -472,5 +471,24 @@ mod tests {
         assert_eq!(yrgb.space(), EetfSpace::Yrgb);
         let max_rgb = Bt2408Tonemapper::max_rgb(4000.0, 1000.0);
         assert_eq!(max_rgb.space(), EetfSpace::MaxRgb);
+    }
+
+    #[test]
+    fn near_black_is_continuous_across_cutoff_and_ks_non_negative() {
+        // Regression test for #38: no 4e9x cliff at luma_nits == 1e-6 and ks >= 0.
+        let tm = Bt2408Tonemapper::new(4000.0, 100.0);
+        let below = tm.map_rgb([0.9e-6 / 4000.0; 3]);
+        let above = tm.map_rgb([1.1e-6 / 4000.0; 3]);
+        assert!(above[0] > below[0] && above[0] / below[0] < 2.0);
+        let mut strip = [[0.9e-6 / 4000.0; 3]; 9];
+        tm.map_strip_simd(&mut strip);
+        for px in &strip {
+            assert!((px[0] - below[0]).abs() < 1e-7);
+        }
+        // Extreme display peak ratio where 1.5 * max_lum - 0.5 < 0.
+        let extreme = Bt2408Tonemapper::new(10000.0, 1.0);
+        assert!(extreme.ks >= 0.0);
+        let out = extreme.map_rgb([0.5; 3]);
+        assert!(out.iter().all(|c| c.is_finite() && *c >= 0.0));
     }
 }

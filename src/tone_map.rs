@@ -110,7 +110,19 @@ pub(crate) fn map_into_cn<const CN: usize, T: ToneMap + ?Sized>(
     dst: &mut [f32],
 ) {
     debug_assert!(CN == 3 || CN == 4);
-    debug_assert_eq!(src.len(), dst.len());
+    assert_eq!(
+        src.len(),
+        dst.len(),
+        "map_into: src and dst length mismatch ({} vs {})",
+        src.len(),
+        dst.len()
+    );
+    assert_eq!(
+        src.len() % CN,
+        0,
+        "map_into: slice length {} is not a multiple of channels ({CN})",
+        src.len()
+    );
     for (s, d) in src.chunks_exact(CN).zip(dst.chunks_exact_mut(CN)) {
         let mapped = tm.map_rgb([s[0], s[1], s[2]]);
         d[0] = mapped[0];
@@ -119,6 +131,36 @@ pub(crate) fn map_into_cn<const CN: usize, T: ToneMap + ?Sized>(
         if CN == 4 {
             d[3] = s[3];
         }
+    }
+}
+
+/// Bridge [`ToneMap::map_row`] onto a concrete tonemapper's SIMD
+/// [`ToneMap::map_strip_simd`] kernel for both RGB (zero-copy) and RGBA
+/// (256-pixel stack scratch, alpha preserved).
+#[inline]
+pub(crate) fn map_row_via_strip_simd<T: ToneMap + ?Sized>(tm: &T, row: &mut [f32], channels: u8) {
+    match channels {
+        3 => {
+            let (pixels, _) = row.as_chunks_mut::<3>();
+            tm.map_strip_simd(pixels);
+        }
+        4 => {
+            let mut buf = [[0.0_f32; 3]; 256];
+            for chunk in row.chunks_mut(256 * 4) {
+                let (rgba, _) = chunk.as_chunks_mut::<4>();
+                let n = rgba.len();
+                for (dst, src) in buf[..n].iter_mut().zip(rgba.iter()) {
+                    *dst = [src[0], src[1], src[2]];
+                }
+                tm.map_strip_simd(&mut buf[..n]);
+                for (dst, src) in rgba.iter_mut().zip(buf[..n].iter()) {
+                    dst[0] = src[0];
+                    dst[1] = src[1];
+                    dst[2] = src[2];
+                }
+            }
+        }
+        _ => panic!("channels must be 3 or 4, got {channels}"),
     }
 }
 

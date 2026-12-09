@@ -147,6 +147,10 @@ impl ToneMap for Bt2446B {
         )
     }
 
+    fn map_row(&self, row: &mut [f32], channels: u8) {
+        crate::tone_map::map_row_via_strip_simd(self, row, channels);
+    }
+
     fn map_strip_simd(&self, strip: &mut [[f32; 3]]) {
         archmage::incant!(
             crate::simd::curves::bt2446b_tier(

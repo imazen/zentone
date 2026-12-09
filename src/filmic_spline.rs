@@ -291,6 +291,9 @@ impl CompiledFilmicSpline {
 
     #[inline]
     fn desaturate(&self, x: f32) -> f32 {
+        if self.saturation <= 0.0 {
+            return 0.0;
+        }
         let radius_toe = x;
         let radius_shoulder = 1.0 - x;
         let sat2 = 0.5 / sqrtf(self.saturation);
@@ -330,8 +333,13 @@ impl CompiledFilmicSpline {
 
 impl ToneMap for CompiledFilmicSpline {
     fn map_rgb(&self, rgb: [f32; 3]) -> [f32; 3] {
+        let rgb = [
+            rgb[0].clamp(-f32::MAX, f32::MAX),
+            rgb[1].clamp(-f32::MAX, f32::MAX),
+            rgb[2].clamp(-f32::MAX, f32::MAX),
+        ];
         let mut norm = (rgb[0] * self.luma[0] + rgb[1] * self.luma[1] + rgb[2] * self.luma[2])
-            .max(1.525879e-05);
+            .clamp(1.525879e-05, f32::MAX);
         // Bound the chrominance ratios before the negative-shift so a huge
         // channel over a floored `norm` cannot overflow to ±Inf and then turn
         // into NaN (Inf - Inf) in the shift below. See `FILMIC_RATIO_LIMIT`.
@@ -354,6 +362,10 @@ impl ToneMap for CompiledFilmicSpline {
             ((ratios[1] + (1.0 - ratios[1]) * (1.0 - desat)) * mapped).clamp(0.0, 1.0),
             ((ratios[2] + (1.0 - ratios[2]) * (1.0 - desat)) * mapped).clamp(0.0, 1.0),
         ]
+    }
+
+    fn map_row(&self, row: &mut [f32], channels: u8) {
+        crate::tone_map::map_row_via_strip_simd(self, row, channels);
     }
 
     fn map_strip_simd(&self, strip: &mut [[f32; 3]]) {
