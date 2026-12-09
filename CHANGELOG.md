@@ -29,7 +29,7 @@ adheres to semver.
 ### Changed (deps & tooling)
 
 - Upgrade `linear-srgb` to `0.7.1` (migrating to `linear_srgb::default` in #48), `zenpixels` to `0.6.0`, `archmage`/`magetypes` to `0.9.33`, and `zenbench` dev-dependency to `0.1.12`.
-- Keep `moxcms` dev-dependency at `0.8.1` to match `gainforge 0.5.0` under MSRV 1.89.
+- Drop `gainforge` and `moxcms` from `[dev-dependencies]` (removing the inline `gainforge_comparison` group from `benches/tonemap_bench.rs`; competitor benchmarks can live in a separate crate).
 - Refresh `apidoc/Cargo.lock` (`zenutils-apidoc` `#bdcce1d7`) and `docs/public-api/` snapshots.
 - Add `CROSS_CONTAINER_OPTS: --security-opt seccomp=unconfined` to the `cross-i686` CI job, switch macOS CI to ARM64 (`macos-latest`), configure Dependabot monthly rollups (#44), and add `dev/zentone-neural` clean-room neural photofinishing workspace (#47, unpublished).
 - Refactor `dev/shootout` flicker report collector to run lock-free.
