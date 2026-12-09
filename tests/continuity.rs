@@ -7,6 +7,10 @@
 
 use zentone::*;
 
+fn nits(v: f32) -> Nits {
+    Nits::new_positive_or_panic(v)
+}
+
 fn all_configs() -> Vec<(&'static str, Box<dyn ToneMap>, f32)> {
     // (name, tonemapper, input_peak)
     vec![
@@ -14,12 +18,9 @@ fn all_configs() -> Vec<(&'static str, Box<dyn ToneMap>, f32)> {
         ("HableFilmic", Box::new(ToneMapCurve::HableFilmic), 10.0),
         ("AcesAp1", Box::new(ToneMapCurve::AcesAp1), 10.0),
         (
-            "Bt2390",
-            Box::new(ToneMapCurve::Bt2390 {
-                source_peak: 4.0,
-                target_peak: 1.0,
-            }),
-            4.0,
+            "Bt2390_Rgb",
+            Box::new(Bt2390::rgb(nits(4000.0), nits(1000.0))),
+            1.0,
         ),
         (
             "AgxDefault",
@@ -36,22 +37,36 @@ fn all_configs() -> Vec<(&'static str, Box<dyn ToneMap>, f32)> {
             Box::new(ToneMapCurve::Agx(AgxLook::Golden)),
             10.0,
         ),
+        ("Mobius", Box::new(Mobius::new(4.0, 0.30)), 4.0),
         ("Clamp", Box::new(ToneMapCurve::Clamp), 2.0),
         (
             "Bt2408",
-            Box::new(Bt2408Tonemapper::new(4000.0, 1000.0)),
+            Box::new(Bt2408::new(nits(4000.0), nits(1000.0))),
             1.0,
         ),
         (
             "Bt2408_MaxRgb",
-            Box::new(Bt2408Tonemapper::max_rgb(4000.0, 1000.0)),
+            Box::new(Bt2408::max_rgb(nits(4000.0), nits(1000.0))),
             1.0,
         ),
-        ("Bt2446B", Box::new(Bt2446B::new(4000.0, 100.0)), 1.0),
-        ("Bt2446C", Box::new(Bt2446C::new(4000.0, 100.0)), 1.0),
+        (
+            "Bt2408_Ictcp",
+            Box::new(Bt2408::ictcp(nits(4000.0), nits(1000.0))),
+            1.0,
+        ),
+        (
+            "Bt2446B",
+            Box::new(Bt2446B::new(nits(4000.0), nits(100.0))),
+            1.0,
+        ),
+        (
+            "Bt2446C",
+            Box::new(Bt2446C::new(nits(4000.0), nits(100.0))),
+            1.0,
+        ),
         (
             "FilmicSpline",
-            Box::new(CompiledFilmicSpline::new(&FilmicSplineConfig::default())),
+            Box::new(FilmicSpline::new(&FilmicSplineConfig::default())),
             8.0,
         ),
     ]

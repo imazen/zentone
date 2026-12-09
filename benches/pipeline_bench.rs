@@ -22,9 +22,7 @@ use zenpixels::{DiffuseWhite, Nits, PixelFormat};
 use zenpixels_convert::{ConvertPolicy, RowPlan};
 
 use zentone::experimental::{Aces2Config, Aces2OutputTransform, Chromaticities};
-use zentone::{
-    AgxLook, Bt2408Tonemapper, Bt2446B, Bt2446C, CompiledFilmicSpline, ToneMap, ToneMapCurve,
-};
+use zentone::{AgxLook, Bt2408, Bt2446B, Bt2446C, FilmicSpline, ToneMap, ToneMapCurve};
 
 const WIDTHS: [usize; 3] = [256, 1024, 4096];
 
@@ -83,7 +81,7 @@ where
     g.bench(format!("{name}_w{width}_scalar"), move |b| {
         b.iter(|| {
             buf_a.copy_from_slice(&src_a);
-            scalar.map_strip_simd(black_box(&mut buf_a));
+            scalar.map_strip(black_box(&mut buf_a));
             black_box(&buf_a);
         });
     });
@@ -93,29 +91,30 @@ where
     g.bench(format!("{name}_w{width}_simd"), move |b| {
         b.iter(|| {
             buf_b.copy_from_slice(&src_b);
-            curve.map_strip_simd(black_box(&mut buf_b));
+            curve.map_strip(black_box(&mut buf_b));
             black_box(&buf_b);
         });
     });
 }
 
 fn bench_pr4_curves(suite: &mut Suite) {
+    let n = Nits::new_positive_or_panic;
     suite.group("pr4_bt2408", |g| {
         for &w in &WIDTHS {
             g.throughput(Throughput::Elements(w as u64));
-            bench_curve_map_strip_pair(g, "bt2408", || Bt2408Tonemapper::new(4000.0, 1000.0), w);
+            bench_curve_map_strip_pair(g, "bt2408", move || Bt2408::new(n(4000.0), n(1000.0)), w);
         }
     });
     suite.group("pr4_bt2446b", |g| {
         for &w in &WIDTHS {
             g.throughput(Throughput::Elements(w as u64));
-            bench_curve_map_strip_pair(g, "bt2446b", || Bt2446B::new(1000.0, 203.0), w);
+            bench_curve_map_strip_pair(g, "bt2446b", move || Bt2446B::new(n(1000.0), n(203.0)), w);
         }
     });
     suite.group("pr4_bt2446c", |g| {
         for &w in &WIDTHS {
             g.throughput(Throughput::Elements(w as u64));
-            bench_curve_map_strip_pair(g, "bt2446c", || Bt2446C::new(1000.0, 203.0), w);
+            bench_curve_map_strip_pair(g, "bt2446c", move || Bt2446C::new(n(1000.0), n(203.0)), w);
         }
     });
     suite.group("pr4_filmic", |g| {
@@ -124,7 +123,7 @@ fn bench_pr4_curves(suite: &mut Suite) {
             bench_curve_map_strip_pair(
                 g,
                 "filmic",
-                || CompiledFilmicSpline::for_hdr_peak(1000.0),
+                move || FilmicSpline::for_hdr_peak(n(1000.0)),
                 w,
             );
         }
@@ -173,7 +172,10 @@ fn bench_e2e_pq_to_srgb8(suite: &mut Suite) {
 
         let policy =
             ConvertPolicy::display_sdr(DiffuseWhite::BT2408, Nits::new_positive_or_panic(203.0))
-                .with_tone_mapper(Arc::new(Bt2408Tonemapper::new(4000.0, 203.0)));
+                .with_tone_mapper(Arc::new(Bt2408::new(
+                    Nits::new_positive_or_panic(4000.0),
+                    Nits::new_positive_or_panic(203.0),
+                )));
 
         let plan = RowPlan::build(src_fmt, dst_fmt, &policy, peak).expect("RowPlan::build");
         let pq_bytes = synth_pq_rgb16_bytes(w);

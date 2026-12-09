@@ -1,11 +1,11 @@
-//! Error type.
+//! Error type for experimental tonemappers.
 
 use core::fmt;
 
-/// Result alias for zentone.
-pub type Result<T> = core::result::Result<T, Error>;
+/// Result alias for experimental tonemappers, carrying [`whereat::At`] traces.
+pub type Result<T> = core::result::Result<T, whereat::At<Error>>;
 
-/// Errors produced by zentone.
+/// Errors produced by `zentone::experimental` APIs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {

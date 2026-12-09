@@ -1,9 +1,16 @@
-//! Parity between strip-form SIMD curve kernels (`ToneMap::map_strip_simd`)
-//! and their per-pixel `ToneMap::map_rgb` scalar references across greys,
-//! primaries, mixed colors, HDR magnitudes up to ~10×, and arbitrary strip
-//! lengths (exercising both SIMD body and scalar tail).
+//! Bit-exact parity between `ToneMap::map_strip`, `ToneMap::map_rgb`,
+//! `ToneMap::map_rgba_strip`, `ToneMap::map_row`, and `ToneMap::map_into`
+//! across greys, primaries, mixed colors, HDR magnitudes up to ~10×, and
+//! arbitrary strip lengths (exercising full SIMD chunks and partial tails).
 
-use zentone::{Bt2408Tonemapper, Bt2446B, Bt2446C, CompiledFilmicSpline, FilmicSplineConfig};
+use zentone::{
+    AgxLook, Bt2408, Bt2446B, Bt2446C, FilmicSpline, FilmicSplineConfig, Mobius, Nits, ToneMap,
+    ToneMapCurve,
+};
+
+fn nits(v: f32) -> Nits {
+    Nits::new_positive_or_panic(v)
+}
 
 fn property_inputs() -> Vec<[f32; 3]> {
     let mut v = Vec::new();
@@ -70,110 +77,98 @@ fn random_strip(n: usize, seed: u64) -> Vec<[f32; 3]> {
     out
 }
 
-fn check_strip_vs_per_pixel<T: zentone::ToneMap + ?Sized>(tm: &T, abs_tol: f32) -> (usize, f32) {
-    let mut max_err = 0.0_f32;
-    let mut cases = 0;
+fn check_strip_bit_exact<T: ToneMap + ?Sized>(tm: &T) {
     let mut strips = vec![property_strip()];
     for &n in &[1_usize, 7, 8, 17, 64, 257, 1024] {
         strips.push(random_strip(n, n as u64 * 0x1234_5678));
     }
     for strip in &strips {
-        let mut via_simd = strip.clone();
-        tm.map_strip_simd(&mut via_simd);
+        let mut via_strip = strip.clone();
+        tm.map_strip(&mut via_strip);
         for (i, px_in) in strip.iter().enumerate() {
             let expected = tm.map_rgb(*px_in);
             for c in 0..3 {
-                let mag = expected[c].abs().max(via_simd[i][c].abs()).max(1.0);
-                let tol = abs_tol * mag;
-                let err = (via_simd[i][c] - expected[c]).abs();
-                max_err = max_err.max(err);
-                assert!(
-                    err < tol,
-                    "strip[{i},{c}] in={px_in:?}: simd={} ref={} err={err:.3e} tol={tol:.3e}",
-                    via_simd[i][c],
-                    expected[c]
+                assert_eq!(
+                    via_strip[i][c].to_bits(),
+                    expected[c].to_bits(),
+                    "strip[{i},{c}] in={px_in:?}: strip={} ({:#010x}) ref={} ({:#010x})",
+                    via_strip[i][c],
+                    via_strip[i][c].to_bits(),
+                    expected[c],
+                    expected[c].to_bits(),
                 );
-                cases += 1;
             }
         }
     }
-    (cases, max_err)
 }
 
 #[test]
-fn bt2408_strip_simd_matches_per_pixel() {
+fn bt2408_strip_bit_exact_with_per_pixel() {
     let curves = [
-        Bt2408Tonemapper::new(4000.0, 1000.0),
-        Bt2408Tonemapper::new(1000.0, 203.0),
-        Bt2408Tonemapper::max_rgb(4000.0, 1000.0),
-        Bt2408Tonemapper::max_rgb(1000.0, 203.0),
-        Bt2408Tonemapper::ictcp(4000.0, 1000.0),
-        Bt2408Tonemapper::ictcp(1000.0, 203.0),
-        Bt2408Tonemapper::ictcp(500.0, 1000.0),
-        Bt2408Tonemapper::rgb(1000.0, 203.0),
-        Bt2408Tonemapper::new(500.0, 1000.0),
+        Bt2408::new(nits(4000.0), nits(1000.0)),
+        Bt2408::new(nits(1000.0), nits(203.0)),
+        Bt2408::max_rgb(nits(4000.0), nits(1000.0)),
+        Bt2408::max_rgb(nits(1000.0), nits(203.0)),
+        Bt2408::ictcp(nits(4000.0), nits(1000.0)),
+        Bt2408::ictcp(nits(1000.0), nits(203.0)),
+        Bt2408::ictcp(nits(500.0), nits(1000.0)),
+        Bt2408::rgb(nits(1000.0), nits(203.0)),
+        Bt2408::new(nits(500.0), nits(1000.0)),
+        Bt2408::new(nits(1000.0), nits(203.0)).with_display_min(nits(0.5)),
     ];
     for tm in &curves {
-        check_strip_vs_per_pixel(tm, 1e-4);
+        check_strip_bit_exact(tm);
     }
 }
 
 #[test]
-fn bt2446b_strip_simd_matches_per_pixel() {
-    for tm in &[Bt2446B::new(1000.0, 100.0), Bt2446B::new(4000.0, 100.0)] {
-        check_strip_vs_per_pixel(tm, 1e-5);
+fn bt2446b_strip_bit_exact_with_per_pixel() {
+    for tm in &[
+        Bt2446B::new(nits(1000.0), nits(100.0)),
+        Bt2446B::new(nits(4000.0), nits(100.0)),
+        Bt2446B::new(nits(100.0), nits(203.0)),
+    ] {
+        check_strip_bit_exact(tm);
     }
 }
 
 #[test]
-fn bt2446c_strip_simd_matches_per_pixel() {
+fn bt2446c_strip_bit_exact_with_per_pixel() {
     let curves = [
-        Bt2446C::new(1000.0, 100.0),
-        Bt2446C::with_params(1000.0, 100.0, 0.83802, 15.09968, 0.74204, 78.99439, 0.1),
+        Bt2446C::new(nits(1000.0), nits(100.0)),
+        Bt2446C::new(nits(1000.0), nits(203.0)).with_crosstalk(0.1),
     ];
     for tm in &curves {
-        check_strip_vs_per_pixel(tm, 1e-5);
+        check_strip_bit_exact(tm);
     }
 }
 
 #[test]
-fn filmic_spline_strip_simd_matches_per_pixel() {
-    let mut cfg_dt = FilmicSplineConfig::default();
-    cfg_dt.output_power = 4.0;
-    cfg_dt.latitude = 0.01;
-    cfg_dt.white_point_source = 4.0;
-    cfg_dt.contrast = 1.0;
-    let mut cfg_sat = FilmicSplineConfig::default();
-    cfg_sat.saturation = 50.0;
+fn filmic_spline_strip_bit_exact_with_per_pixel() {
+    let cfg_dt = FilmicSplineConfig::default()
+        .with_output_power(4.0)
+        .with_latitude(0.01)
+        .with_white_point_source(4.0)
+        .with_contrast(1.0);
+    let cfg_sat = FilmicSplineConfig::default().with_saturation(50.0);
     for cfg in &[FilmicSplineConfig::default(), cfg_dt, cfg_sat] {
-        let tm = CompiledFilmicSpline::new(cfg);
-        check_strip_vs_per_pixel(&tm, 5e-5);
+        let tm = FilmicSpline::new(cfg);
+        check_strip_bit_exact(&tm);
     }
 }
 
 #[test]
-fn tone_map_curve_strip_simd_matches_per_pixel_loop() {
-    use zentone::{AgxLook, ToneMapCurve};
+fn tone_map_curve_and_mobius_strip_bit_exact_with_per_pixel() {
     for tm in [
         ToneMapCurve::Narkowicz,
         ToneMapCurve::HableFilmic,
         ToneMapCurve::AcesAp1,
         ToneMapCurve::Agx(AgxLook::Default),
-        ToneMapCurve::Bt2390 {
-            source_peak: 4.0,
-            target_peak: 1.0,
-        },
-        ToneMapCurve::Mobius {
-            source_peak: 4.0,
-            knee: 0.30,
-        },
+        ToneMapCurve::Agx(AgxLook::Punchy),
+        ToneMapCurve::Agx(AgxLook::Golden),
         ToneMapCurve::Clamp,
     ] {
-        let tol = if matches!(tm, ToneMapCurve::Agx(_)) {
-            2e-4
-        } else {
-            1e-5
-        };
-        check_strip_vs_per_pixel(&tm, tol);
+        check_strip_bit_exact(&tm);
     }
+    check_strip_bit_exact(&Mobius::new(4.0, 0.30));
 }

@@ -96,10 +96,10 @@ fn bench_tiers(c: &mut Criterion) {
     let narkowicz = ToneMapCurve::Narkowicz;
     let hable = ToneMapCurve::HableFilmic;
     let aces = ToneMapCurve::AcesAp1;
-    let bt2390 = ToneMapCurve::Bt2390 {
-        source_peak: 4.0,
-        target_peak: 1.0,
-    };
+    let bt2390 = Bt2390::rgb(
+        Nits::new_positive_or_panic(4000.0),
+        Nits::new_positive_or_panic(1000.0),
+    );
     let agx = ToneMapCurve::Agx(AgxLook::Default);
 
     bench_one(c, "narkowicz", &narkowicz);

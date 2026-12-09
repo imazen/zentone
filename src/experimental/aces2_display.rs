@@ -32,7 +32,8 @@ use super::aces2::{
     Aces2Config, Aces2OutputTransform, Chromaticities, Mat3, invert, mul_mm, mul_vm,
     rgb_to_xyz_matrix, xyz_to_rgb_matrix,
 };
-use crate::{Error, Result, ToneMap};
+use super::error::{Error, Result};
+use crate::ToneMap;
 use libm::{expf, logf, powf, sqrtf};
 
 /// `ref_luminance` in the CTL: display-linear `1.0` is 100 cd/m².
@@ -418,16 +419,20 @@ impl Aces2DisplayTransform {
         encoding: Aces2DisplayEncoding,
     ) -> Result<Self> {
         if ot.peak_luminance() != config.peak_luminance {
-            return Err(Error::InvalidConfig(
+            return Err(whereat::at!(Error::InvalidConfig(
                 "ACES 2.0 display: config.peak_luminance does not match the output transform",
-            ));
+            )));
         }
         if !(encoding.linear_scale.is_finite() && encoding.linear_scale > 0.0) {
-            return Err(Error::InvalidConfig(
+            return Err(whereat::at!(Error::InvalidConfig(
                 "ACES 2.0 display: linear_scale must be finite and > 0",
-            ));
+            )));
         }
-        let bad = || Error::InvalidConfig("ACES 2.0 display: encoding primaries are degenerate");
+        let bad = || {
+            whereat::at!(Error::InvalidConfig(
+                "ACES 2.0 display: encoding primaries are degenerate"
+            ))
+        };
         let limit_to_display = mul_mm(
             &rgb_to_xyz_matrix(&config.limiting_primaries, 1.0),
             &xyz_to_rgb_matrix(&encoding.encoding_primaries, 1.0).ok_or_else(bad)?,

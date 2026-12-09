@@ -18,36 +18,40 @@
 
 HDR-to-SDR tone-mapping curves and a linear-light ISO 21496-1 / Ultra HDR gain-map splitter for safe Rust.
 
-zentone is a minimal curve library: it provides SIMD-accelerated HDR→SDR tone-mapping curves and plugs directly into [`zenpixels-convert`](https://lib.rs/crates/zenpixels-convert) (`ToneMapper` DI) for pixel formats, bit depths (`u8`/`u16`/`f16`/`f32`), channel layouts (`RGB`/`RGBA`/`BGRA`), transfer functions (PQ/HLG/sRGB/ICC), primary conversion, and OKLch gamut compression.
+zentone is a minimal curve library: it provides SIMD-accelerated HDR→SDR tone-mapping curves with typed `Nits`, `Primaries`, and `DiffuseWhite` APIs, and plugs directly into [`zenpixels-convert`](https://lib.rs/crates/zenpixels-convert) (`ToneMapper` DI) for pixel formats, bit depths (`u8`/`u10`/`u16`/`f16`/`f32`), channel layouts (`RGB`/`RGBA`/`BGRA`), CICP / ICC color spaces, transfer functions (PQ/HLG/sRGB/Gamma), primary conversion, custom diffuse white, and OKLch gamut compression.
 
 ## Quick start
 
 ```toml
 [dependencies]
 zentone = "0.3"
+# When composing full PQ/HLG + OKLch pipelines via zenpixels-convert::RowPlan:
+# zenpixels-convert = { version = "0.6", features = ["hdr-transfers", "oklab"] }
 ```
 
 Or `cargo add zentone`.
 
 ## Upgrading from 0.2
 
-In 0.3.0, zentone unconditionally implements `zenpixels_convert::ToneMapper` on all core curves and drops everything that duplicated [`zenpixels-convert`](https://lib.rs/crates/zenpixels-convert) and [`linear-srgb`](https://lib.rs/crates/linear-srgb): the `pipeline`, `gamut`, `hlg`, and `sdr_hdr` modules, `TonemapScratch`, the `gainmap` PQ/HLG row/buffer wrappers, the opt-in `zenpixels`/`zenpixels-convert` feature flags, and the deprecated Reinhard curve family. APIs under `experimental` remain semver-unstable.
+In 0.3.0, zentone unconditionally implements `zenpixels_convert::ToneMapper` on all core curves, switches peak/primary/diffuse-white APIs to typed `Nits`, `Primaries`, and `DiffuseWhite` (re-exported from `zenpixels`), unifies `Bt2408` (alias `Bt2390`), `Mobius`, and `FilmicSpline` as typed structs, moves `Error`/`Result` into `experimental` (with `whereat::At<Error>`), namespaces `gainmap::*` cleanly under `zentone::gainmap`, guarantees 0-bit-diff parity across `map_rgb` / `map_strip` / `map_rgba_strip` / `map_row` / `map_into`, and drops everything that duplicated [`zenpixels-convert`](https://lib.rs/crates/zenpixels-convert) and [`linear-srgb`](https://lib.rs/crates/linear-srgb): the `pipeline`, `gamut`, `hlg`, and `sdr_hdr` modules, `TonemapScratch`, the `gainmap` PQ/HLG row/buffer wrappers, the opt-in `zenpixels`/`zenpixels-convert` feature flags, and the deprecated Reinhard curve family. APIs under `experimental` remain semver-unstable.
 
 ## Examples
 
-Full-format composition via `zenpixels-convert` (`u8`/`u16`/`f16`/`f32`, `RGB`/`RGBA`/`BGRA`, PQ/HLG/sRGB/ICC, BT.2020/P3/BT.709):
+Full-format composition via `zenpixels-convert` (`u8`/`u16`/`f16`/`f32`, `RGB`/`RGBA`/`BGRA`, CICP PQ/HLG/sRGB/ICC, BT.2020/P3/BT.709/AdobeRGB, custom `DiffuseWhite`):
 
 ```rust
 use std::sync::Arc;
 use zenpixels::{DiffuseWhite, Nits, PixelFormat};
 use zenpixels_convert::{ConvertPolicy, RowPlan};
-use zentone::Bt2408Tonemapper;
+use zentone::{Bt2408, EetfSpace};
 
 let policy = ConvertPolicy::display_sdr(
     DiffuseWhite::BT2408,
     Nits::new_positive_or_panic(203.0),
 )
-.with_tone_mapper(Arc::new(Bt2408Tonemapper::pipeline_managed()));
+.with_tone_mapper(Arc::new(
+    Bt2408::pipeline_managed().with_space(EetfSpace::Ictcp),
+));
 
 let plan = RowPlan::build(
     PixelFormat::RGB16_BT2100_PQ,
@@ -57,63 +61,76 @@ let plan = RowPlan::build(
 )?;
 ```
 
-A per-pixel curve, no setup:
+Custom `DiffuseWhite` with a scene-referred curve:
 
 ```rust
-use zentone::{AgxLook, ToneMap, ToneMapCurve};
+use std::sync::Arc;
+use zenpixels::{DiffuseWhite, Nits};
+use zenpixels_convert::ConvertPolicy;
+use zentone::{AgxLook, ToneMapCurve};
 
-let sdr = ToneMapCurve::Agx(AgxLook::Default).map_rgb([2.5, 1.8, 0.4]);
+let dw = DiffuseWhite::new_or_panic(100.0);
+let policy = ConvertPolicy::display_sdr(dw, Nits::new_positive_or_panic(100.0))
+    .with_tone_mapper(Arc::new(
+        ToneMapCurve::Agx(AgxLook::Default).with_diffuse_white(dw),
+    ));
 ```
 
-A stateful, display-aware curve constructed once and applied to linear-light rows:
+Direct linear-light strip evaluation (`&mut [[f32; 3]]` or `&mut [[f32; 4]]`, alpha preserved):
 
 ```rust
-use zentone::{Bt2408Tonemapper, ToneMap};
+use zentone::{Bt2408, Nits, ToneMap};
 
-let tm = Bt2408Tonemapper::new(4000.0, 1000.0); // content peak, display peak (nits)
-let mut row = vec![0.3_f32, 0.5, 0.2, 0.7, 0.1, 0.9];
-tm.map_row(&mut row, 3); // 3 = RGB, 4 = RGBA (alpha preserved)
+let tm = Bt2408::new(
+    Nits::new_positive_or_panic(4000.0),
+    Nits::new_positive_or_panic(203.0),
+);
+let mut strip = [[0.3_f32, 0.5, 0.2], [0.7, 0.1, 0.9]];
+tm.map_strip(&mut strip);
 ```
-
-`map_row` rewrites interleaved **linear-light** `f32` in place to linear SDR (`channels` must be `3` or `4`, and row length a multiple of `channels`).
 
 ISO 21496-1 / Ultra HDR linear-light gain-map splitter — round-trippable HDR ↔ (SDR, `log2` gain):
 
 ```rust
-use zentone::{HableFilmic, LumaGainMapSplitter, SplitConfig, SplitStats};
+use zentone::gainmap::{LumaGainMapSplitter, SplitConfig, SplitStats};
+use zentone::{Primaries, ToneMapCurve};
 
-let splitter = LumaGainMapSplitter::new(HableFilmic::new(), SplitConfig::default());
-let hdr = vec![0.5_f32, 1.2, 0.3]; // one interleaved RGB pixel, linear light
-let mut sdr_out = vec![0.0_f32; 3];
-let mut gain_out = vec![0.0_f32; 1];
+let cfg = SplitConfig::new().with_primaries(Primaries::Bt2020);
+let splitter = LumaGainMapSplitter::new(ToneMapCurve::HableFilmic, cfg);
+let hdr = [[0.5_f32, 1.2, 0.3]];
+let mut sdr_out = [[0.0_f32; 3]; 1];
+let mut gain_out = [0.0_f32; 1];
 let mut stats = SplitStats::default();
-splitter.split_row(&hdr, &mut sdr_out, &mut gain_out, 3, &mut stats);
+splitter.split_strip(&hdr, &mut sdr_out, &mut gain_out, &mut stats);
 ```
 
-The splitter emits raw `f32` `log2` gain; transfer decoding, primary conversion, and container/`u8` quantization live in [`zenpixels-convert`](https://lib.rs/crates/zenpixels-convert) and [`linear-srgb`](https://lib.rs/crates/linear-srgb).
+The splitter emits ISO 21496-1 `f32` `log2` gain; transfer decoding, primary conversion, and container/`u8` quantization live in [`zenpixels-convert`](https://lib.rs/crates/zenpixels-convert) and [`linear-srgb`](https://lib.rs/crates/linear-srgb).
 
 ## API tiers
 
-- **`zenpixels-convert` DI (recommended for images).** Every core curve (`Bt2408Tonemapper`, `Bt2446B`, `Bt2446C`, `CompiledFilmicSpline`, `ToneMapCurve`) plus pipeline-managed descriptors (`Bt2408PipelineManaged`, `Bt2446BPipelineManaged`, `Bt2446CPipelineManaged`) implements `zenpixels_convert::ToneMapper` and plugs into `ConvertPolicy::with_tone_mapper(...)` / `RowPlan` / `PixelPlan`.
-- **Direct strip / row SIMD.** `ToneMap::map_strip_simd` and `ToneMap::map_row` operate directly on linear-light `&mut [[f32; 3]]` / `&mut [f32]` with SIMD overrides on `Bt2408Tonemapper`, `Bt2446B`, `Bt2446C`, `CompiledFilmicSpline`, and `ToneMapCurve`.
-- **Per-pixel reference.** `ToneMap::map_rgb` and the scalar curve functions in `curves` (`filmic_narkowicz`, `hable_filmic`, `aces_ap1`, `agx_tonemap`, `bt2390_tonemap`, `mobius_tonemap`). Suitable for one-off use and cross-checks.
-- **Gain-map splitter (`gainmap`).** `LumaGainMapSplitter`, `LumaToneMap`, `SplitConfig`, `SplitStats`, plus `Bt2408Yrgb`, `HableFilmic`, `LumaFn`, and direct `LumaToneMap` impls on `Bt2446B`, `Bt2446C`, and `CompiledFilmicSpline`.
-- **Experimental (`experimental` feature).** `experimental::Aces2OutputTransform` (ACES 2.0 Output Transform — Hellwig JMh tonescale, chroma and gamut compression, forward + inverse, parity-tested against OpenColorIO's built-ins, with an eight-lane SIMD strip kernel), `experimental::Aces2DisplayTransform`, `experimental::aces` (ACEScct / ACEScc, ASC CDL, ACES 1.3 Reference Gamut Compression), `experimental::AdaptiveTonemapper`, `experimental::StreamingTonemapper`, `experimental::ProfileToneCurve`, `experimental::detect::detect_standard`. Feature-gated, semver-unstable.
+- **`zenpixels-convert` DI (recommended for images).** Every core curve (`Bt2408` / `Bt2390`, `Bt2446B`, `Bt2446C`, `Mobius`, `FilmicSpline`, `ToneMapCurve`, `AnchoredCurve`) plus pipeline-managed descriptors (`Bt2408PipelineManaged`, `Bt2446BPipelineManaged`, `Bt2446CPipelineManaged`, `MobiusPipelineManaged`, `FilmicSplinePipelineManaged`) implements `zenpixels_convert::ToneMapper` (whose prepared executor implements `StripMapper`) and plugs into `ConvertPolicy::with_tone_mapper(...)` / `RowPlan` / `PixelPlan`.
+- **Direct strip / row SIMD.** `ToneMap::map_strip`, `ToneMap::map_rgba_strip`, `ToneMap::map_row`, `ToneMap::map_into`, and `ToneMap::map_rgb` operate directly on linear-light `f32` pixels with bit-exact parity across all paths (`0` ULP difference between single-pixel, tail, full-strip, and RGBA calls).
+- **Scalar reference functions (`curves`).** `filmic_narkowicz`, `hable_filmic`, `aces_ap1`, `agx_tonemap`, `bt2390_tonemap`, and `bt2390_tonemap_ext` for direct scalar use and cross-checks.
+- **Gain-map splitter (`gainmap`).** `LumaGainMapSplitter`, `LumaToneMap`, `SplitConfig`, `SplitStats`, and `LumaFn`, with direct `LumaToneMap` impls on `Bt2408`, `Bt2446B`, `Bt2446C`, `Mobius`, `FilmicSpline`, and `ToneMapCurve`.
+- **Experimental (`experimental` feature).** `experimental::Aces2OutputTransform`, `experimental::Aces2DisplayTransform`, `experimental::aces` (ACEScct / ACEScc, ASC CDL, ACES 1.3 RGC), `experimental::AdaptiveTonemapper`, `experimental::StreamingTonemapper`, `experimental::ProfileToneCurve`, `experimental::detect::detect_standard`, and `experimental::{Error, Result}`. Feature-gated, semver-unstable.
 
 ## Curves
 
 | Family | Members |
 |---|---|
-| Stateless `ToneMapCurve` | `Narkowicz`, `HableFilmic`, `AcesAp1`, `Agx(AgxLook::{Default, Punchy, Golden})`, `Bt2390 { source_peak, target_peak }`, `Mobius { source_peak, knee }` (libplacebo's `mobius()`), `Clamp` |
-| ITU broadcast standards | `Bt2408Tonemapper` (ITU-R BT.2390-12 §5.4.1 / BT.2408-8 Annex 5 PQ-domain Hermite EETF in `Ictcp`, `MaxRgb`, `Yrgb`, or `Rgb`), `Bt2446B`, `Bt2446C`, plus `::pipeline_managed()` descriptors. Method A lives in [`zenpixels_convert::hdr::Bt2446A`](https://lib.rs/crates/zenpixels-convert) — the canonical production-best HDR→SDR curve. |
-| Filmic spline | `CompiledFilmicSpline` + `FilmicSplineConfig` (darktable/Blender rational spline with toe/linear/shoulder regions and per-pixel highlight desaturation) |
-| Luma curves for the splitter | `Bt2408Yrgb`, `HableFilmic`, `LumaFn`, and `Bt2446B` / `Bt2446C` / `CompiledFilmicSpline` (direct `LumaToneMap` impls) |
+| ITU broadcast standards | `Bt2408` (alias `Bt2390`: ITU-R BT.2390-12 §5.4.1 / BT.2408-8 Annex 5 PQ-domain Hermite EETF in `Ictcp`, `MaxRgb`, `Yrgb`, or `Rgb` with optional `display_min`), `Bt2446B`, `Bt2446C`, plus `::pipeline_managed()` descriptors. Method A lives in [`zenpixels_convert::Bt2446A`](https://lib.rs/crates/zenpixels-convert) (`bt2446a` feature) — the canonical production-best HDR→SDR curve. |
+| Display-referred Möbius | `Mobius` (libplacebo's `mobius()`, `DEFAULT_MOBIUS_KNEE = 0.30`) and `Mobius::pipeline_managed(knee)` |
+| Filmic spline | `FilmicSpline` + `FilmicSplineConfig` + `FilmicSpline::pipeline_managed()` (darktable/Blender rational spline with toe/linear/shoulder regions, highlight desaturation, and custom `Primaries` + `DiffuseWhite`) |
+| Scene-referred `ToneMapCurve` | `Narkowicz`, `HableFilmic`, `AcesAp1`, `Agx(AgxLook::{Default, Punchy, Golden})`, `Clamp`, plus `.with_diffuse_white(DiffuseWhite)` → `AnchoredCurve` |
+| Gain-map splitter (`gainmap`) | `LumaGainMapSplitter` over any `LumaToneMap` (`Bt2408`, `Bt2446B`, `Bt2446C`, `Mobius`, `FilmicSpline`, `ToneMapCurve`, or `LumaFn`) |
 
-Curves that need RGB→Y weights take them at construction. Use `LUMA_BT709`, `LUMA_BT2020`, or `LUMA_P3` from the crate root, picking the constant that matches the input primaries.
+Curves that use luminance weights take typed [`Primaries`] (`Primaries::Bt709`, `Primaries::DisplayP3`, `Primaries::Bt2020`, `Primaries::AdobeRgb`, etc. — re-exported from `zenpixels`).
 
-## Architecture
+## Architecture & Supply Chain
 
-SIMD dispatch goes through [`archmage`](https://docs.rs/archmage) and [`magetypes`](https://docs.rs/magetypes). The `#[archmage::magetypes(...)]` macro generates per-tier kernels (AVX-512 → AVX2 → SSE4.2 → NEON → WASM-SIMD → scalar) from a single source body and dispatches at runtime via CPU capability tokens.
+SIMD dispatch goes through [`archmage`](https://docs.rs/archmage) and [`magetypes`](https://docs.rs/magetypes). The `#[archmage::magetypes(...)]` macro generates per-tier kernels (AVX-512 → AVX2 → NEON → WASM-SIMD → scalar) from a single source body and dispatches at runtime via CPU capability tokens.
+
+Production dependencies: `zenpixels`, `zenpixels-convert`, `linear-srgb`, `archmage`, `magetypes`, `libm`, `how-far`, `whereat`.
 
 `#![forbid(unsafe_code)]`. `no_std + alloc` is supported by default; `std` is opt-in for ergonomics. Tested on `thumbv7em-none-eabihf` for `no_std` integrity.
 

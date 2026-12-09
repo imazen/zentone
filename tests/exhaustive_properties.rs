@@ -57,6 +57,10 @@ struct Case {
     monotonic: bool,
 }
 
+fn nits(v: f32) -> Nits {
+    Nits::new_positive_or_panic(v)
+}
+
 fn all_cases() -> Vec<Case> {
     vec![
         Case {
@@ -81,11 +85,8 @@ fn all_cases() -> Vec<Case> {
             monotonic: true,
         }, // near-black negativity
         Case {
-            name: "Bt2390",
-            tm: Box::new(ToneMapCurve::Bt2390 {
-                source_peak: 1.0,
-                target_peak: 0.5,
-            }),
+            name: "Bt2390_Rgb",
+            tm: Box::new(Bt2390::rgb(nits(1000.0), nits(500.0))),
             sdr_bounded: true,
             normalized_input: true,
             monotonic: true,
@@ -112,6 +113,13 @@ fn all_cases() -> Vec<Case> {
             monotonic: true,
         },
         Case {
+            name: "Mobius",
+            tm: Box::new(Mobius::new(8.0, 0.30)),
+            sdr_bounded: true,
+            normalized_input: false,
+            monotonic: true,
+        },
+        Case {
             name: "Clamp",
             tm: Box::new(ToneMapCurve::Clamp),
             sdr_bounded: true,
@@ -125,28 +133,28 @@ fn all_cases() -> Vec<Case> {
         // documented YRGB limitation (BT.2408 §A5.1, issue #2).
         Case {
             name: "Bt2408",
-            tm: Box::new(Bt2408Tonemapper::new(4000.0, 1000.0)),
+            tm: Box::new(Bt2408::new(nits(4000.0), nits(1000.0))),
             sdr_bounded: false,
             normalized_input: false,
             monotonic: true,
         },
         Case {
             name: "FilmicSpline",
-            tm: Box::new(CompiledFilmicSpline::new(&FilmicSplineConfig::default())),
+            tm: Box::new(FilmicSpline::new(&FilmicSplineConfig::default())),
             sdr_bounded: true,
             normalized_input: false,
             monotonic: true,
         },
         Case {
             name: "Bt2446B",
-            tm: Box::new(Bt2446B::new(1000.0, 100.0)),
+            tm: Box::new(Bt2446B::new(nits(1000.0), nits(100.0))),
             sdr_bounded: true,
             normalized_input: false,
             monotonic: true,
         },
         Case {
             name: "Bt2446C",
-            tm: Box::new(Bt2446C::new(1000.0, 100.0)),
+            tm: Box::new(Bt2446C::new(nits(1000.0), nits(100.0))),
             sdr_bounded: false, // allows super-whites to 109%
             normalized_input: false,
             monotonic: true,

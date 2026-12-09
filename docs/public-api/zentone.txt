@@ -6,70 +6,77 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zentone.txt 183 lines (supported surface) | zentone.features.txt 197 added (features: avx512,experimental,std) | zentone.internal.txt 20 lines (20 hidden + 0 excluded-feature)
+# files: zentone.txt 186 lines (supported surface) | zentone.features.txt 214 added (features: avx512,experimental,std) | zentone.internal.txt 28 lines (28 hidden + 0 excluded-feature)
 # arch-unique surface: (none — portable on every target)
 
 ## summary
 #
 #   pub modules                                 3
-#   pub types (struct/enum/trait/alias)        30
-#   pub consts/statics                         10
+#   pub types (struct/enum/trait/alias)        24
+#   pub consts/statics                         59
 #   free functions                              6
-#   inherent methods                           48
-#   struct fields                              43
-#   enum variants                              31
-#   trait roster entries (type × trait)        85
-#   auto-trait-complete types                  16
+#   inherent methods                           41
+#   struct fields                              10
+#   enum variants                              20
+#   re-exports                                  3
+#   trait roster entries (type × trait)       105
+#   auto-trait-complete types                  17
 #   auto-trait exceptions                       2
 #
 # per-module pub lines:
-#   (root)                          115
-#   curves                           22
-#   gainmap                          34
+#   (root)                          131
+#   curves                           16
+#   gainmap                          19
 
-## items (161 lines)
+## items (163 lines)
 
 pub mod zentone
+pub use DiffuseWhite
+pub use Nits
+pub use Primaries
 pub mod curves
 pub curves::AgxLook::Default
 pub curves::AgxLook::Golden
 pub curves::AgxLook::Punchy
 pub curves::ToneMapCurve::AcesAp1
 pub curves::ToneMapCurve::Agx(curves::AgxLook)
-pub curves::ToneMapCurve::Bt2390
-pub curves::ToneMapCurve::Bt2390::source_peak: f32
-pub curves::ToneMapCurve::Bt2390::target_peak: f32
 pub curves::ToneMapCurve::Clamp
 pub curves::ToneMapCurve::HableFilmic
-pub curves::ToneMapCurve::Mobius
-pub curves::ToneMapCurve::Mobius::knee: f32
-pub curves::ToneMapCurve::Mobius::source_peak: f32
 pub curves::ToneMapCurve::Narkowicz
+pub const fn curves::ToneMapCurve::with_diffuse_white(self, zenpixels::hdr::DiffuseWhite) -> AnchoredCurve [also: (root)]
 pub fn curves::aces_ap1([f32; 3]) -> [f32; 3]
 pub fn curves::agx_tonemap([f32; 3], curves::AgxLook) -> [f32; 3]
-pub fn curves::bt2390_tonemap(f32, f32, f32) -> f32
-pub fn curves::bt2390_tonemap_ext(f32, f32, f32, core::option::Option<f32>) -> f32
+pub fn curves::bt2390_tonemap(f32, zenpixels::hdr::Nits, zenpixels::hdr::Nits) -> f32
+pub fn curves::bt2390_tonemap_ext(f32, zenpixels::hdr::Nits, zenpixels::hdr::Nits, core::option::Option<zenpixels::hdr::Nits>) -> f32
 pub fn curves::filmic_narkowicz(f32) -> f32
 pub fn curves::hable_filmic(f32) -> f32
 pub mod gainmap
-pub fn gainmap::Bt2408Yrgb::new(f32, f32) -> Self
-pub fn gainmap::Bt2408Yrgb::with_luma(f32, f32, [f32; 3]) -> Self
-pub const fn gainmap::HableFilmic::new() -> Self [also: (root)]
+pub struct gainmap::LumaFn<F: core::ops::function::Fn(f32) -> f32>(pub F)
+pub struct gainmap::LumaGainMapSplitter<T: gainmap::LumaToneMap>
 pub fn gainmap::LumaGainMapSplitter<T>::apply_row(&self, &[f32], &[f32], &mut [f32], u8)
 pub fn gainmap::LumaGainMapSplitter<T>::apply_row_weighted(&self, &[f32], &[f32], &mut [f32], u8, f32)
+pub fn gainmap::LumaGainMapSplitter<T>::apply_strip_weighted(&self, &[[f32; 3]], &[f32], &mut [[f32; 3]], f32)
 pub fn gainmap::LumaGainMapSplitter<T>::config(&self) -> &gainmap::SplitConfig
 pub fn gainmap::LumaGainMapSplitter<T>::curve(&self) -> &T
 pub fn gainmap::LumaGainMapSplitter<T>::new(T, gainmap::SplitConfig) -> Self
 pub fn gainmap::LumaGainMapSplitter<T>::split_row(&self, &[f32], &mut [f32], &mut [f32], u8, &mut gainmap::SplitStats)
-pub gainmap::SplitConfig::alternate_offset: f32
-pub gainmap::SplitConfig::base_offset: f32
-pub gainmap::SplitConfig::luma_weights: [f32; 3]
-pub gainmap::SplitConfig::max_log2: f32
-pub gainmap::SplitConfig::min_log2: f32
-pub gainmap::SplitConfig::pre_desaturate: f32
-pub gainmap::SplitStats::clipped_sdr_pixels: u32
-pub gainmap::SplitStats::observed_max_log2: f32
-pub gainmap::SplitStats::observed_min_log2: f32
+pub fn gainmap::LumaGainMapSplitter<T>::split_strip(&self, &[[f32; 3]], &mut [[f32; 3]], &mut [f32], &mut gainmap::SplitStats)
+#[non_exhaustive] pub struct gainmap::SplitConfig
+pub const fn gainmap::SplitConfig::alternate_offset(&self) -> f32
+pub const fn gainmap::SplitConfig::base_offset(&self) -> f32
+pub const fn gainmap::SplitConfig::luma_weights(&self) -> [f32; 3]
+pub const fn gainmap::SplitConfig::max_log2(&self) -> f32
+pub const fn gainmap::SplitConfig::min_log2(&self) -> f32
+pub fn gainmap::SplitConfig::new() -> Self
+pub const fn gainmap::SplitConfig::primaries(&self) -> zenpixels::color::Primaries
+pub fn gainmap::SplitConfig::with_gain_bounds(self, f32, f32) -> Self
+pub fn gainmap::SplitConfig::with_offsets(self, f32, f32) -> Self
+pub fn gainmap::SplitConfig::with_primaries(self, zenpixels::color::Primaries) -> Self
+#[non_exhaustive] pub struct gainmap::SplitStats
+pub const fn gainmap::SplitStats::clipped_sdr_pixels(&self) -> u32
+pub const fn gainmap::SplitStats::observed_max_log2(&self) -> f32
+pub const fn gainmap::SplitStats::observed_min_log2(&self) -> f32
+pub trait gainmap::LumaToneMap
 pub fn gainmap::LumaToneMap::hdr_headroom_linear(&self) -> f32
 pub fn gainmap::LumaToneMap::map_luma(&self, f32) -> f32
 #[non_exhaustive] pub enum AgxLook [also: curves]
@@ -81,72 +88,67 @@ pub EetfSpace::Ictcp
 pub EetfSpace::MaxRgb
 pub EetfSpace::Rgb
 pub EetfSpace::Yrgb
-#[non_exhaustive] pub enum Error
-pub Error::BufferTooSmall
-pub Error::BufferTooSmall::actual: usize
-pub Error::BufferTooSmall::required: usize
-pub Error::EmptyChannel
-pub Error::EmptyChannel::channel: u8
-pub Error::InvalidConfig(&'static str)
-pub Error::LengthMismatch
-pub Error::LengthMismatch::hdr: usize
-pub Error::LengthMismatch::sdr: usize
-pub Error::NoValidSamples
-pub Error::NotAligned
-pub Error::NotAligned::channels: u8
-pub Error::NotAligned::len: usize
-pub Error::RingBufferFull
 #[non_exhaustive] pub enum ToneMapCurve [also: curves]
 pub ToneMapCurve::AcesAp1
 pub ToneMapCurve::Agx(curves::AgxLook)
-pub ToneMapCurve::Bt2390
-pub ToneMapCurve::Bt2390::source_peak: f32
-pub ToneMapCurve::Bt2390::target_peak: f32
 pub ToneMapCurve::Clamp
 pub ToneMapCurve::HableFilmic
-pub ToneMapCurve::Mobius
-pub ToneMapCurve::Mobius::knee: f32
-pub ToneMapCurve::Mobius::source_peak: f32
 pub ToneMapCurve::Narkowicz
-pub struct Bt2408PipelineManaged
+pub struct AnchoredCurve
+pub const fn AnchoredCurve::curve(&self) -> curves::ToneMapCurve
+pub const fn AnchoredCurve::diffuse_white(&self) -> zenpixels::hdr::DiffuseWhite
+pub const fn AnchoredCurve::new(curves::ToneMapCurve, zenpixels::hdr::DiffuseWhite) -> Self
+pub struct Bt2408
+pub const fn Bt2408::display_min(&self) -> core::option::Option<zenpixels::hdr::Nits>
+pub fn Bt2408::ictcp(zenpixels::hdr::Nits, zenpixels::hdr::Nits) -> Self
+pub fn Bt2408::map_nits(&self, f32) -> f32
+pub fn Bt2408::max_rgb(zenpixels::hdr::Nits, zenpixels::hdr::Nits) -> Self
+pub fn Bt2408::new(zenpixels::hdr::Nits, zenpixels::hdr::Nits) -> Self
+pub const fn Bt2408::primaries(&self) -> zenpixels::color::Primaries
+pub fn Bt2408::rgb(zenpixels::hdr::Nits, zenpixels::hdr::Nits) -> Self
+pub const fn Bt2408::source_peak(&self) -> zenpixels::hdr::Nits
+pub const fn Bt2408::space(&self) -> EetfSpace
+pub const fn Bt2408::target_peak(&self) -> zenpixels::hdr::Nits
+pub fn Bt2408::with_display_min(self, zenpixels::hdr::Nits) -> Self
+pub fn Bt2408::with_primaries(self, zenpixels::color::Primaries) -> Self
+pub fn Bt2408::with_space(self, EetfSpace) -> Self
+pub const fn Bt2408::pipeline_managed() -> Bt2408PipelineManaged
+#[non_exhaustive] pub struct Bt2408PipelineManaged
+pub const fn Bt2408PipelineManaged::display_min(&self) -> core::option::Option<zenpixels::hdr::Nits>
+pub const fn Bt2408PipelineManaged::primaries(&self) -> core::option::Option<zenpixels::color::Primaries>
 pub const fn Bt2408PipelineManaged::space(&self) -> EetfSpace
-pub struct Bt2408Tonemapper
-pub fn Bt2408Tonemapper::content_max_nits(&self) -> f32
-pub fn Bt2408Tonemapper::display_max_nits(&self) -> f32
-pub fn Bt2408Tonemapper::ictcp(f32, f32) -> Self
-pub fn Bt2408Tonemapper::luma(&self) -> [f32; 3]
-pub fn Bt2408Tonemapper::max_rgb(f32, f32) -> Self
-pub fn Bt2408Tonemapper::new(f32, f32) -> Self
-pub fn Bt2408Tonemapper::rgb(f32, f32) -> Self
-pub fn Bt2408Tonemapper::space(&self) -> EetfSpace
-pub fn Bt2408Tonemapper::tonemap_nits(&self, f32) -> f32
-pub fn Bt2408Tonemapper::with_luma(f32, f32, [f32; 3]) -> Self
-pub const fn Bt2408Tonemapper::pipeline_managed() -> Bt2408PipelineManaged
-pub const fn Bt2408Tonemapper::pipeline_managed_with_space(EetfSpace) -> Bt2408PipelineManaged
-pub struct Bt2408Yrgb(_) [also: gainmap]
-pub fn gainmap::Bt2408Yrgb::new(f32, f32) -> Self
-pub fn gainmap::Bt2408Yrgb::with_luma(f32, f32, [f32; 3]) -> Self
+pub const fn Bt2408PipelineManaged::with_display_min(self, zenpixels::hdr::Nits) -> Self
+pub const fn Bt2408PipelineManaged::with_primaries(self, zenpixels::color::Primaries) -> Self
+pub const fn Bt2408PipelineManaged::with_space(self, EetfSpace) -> Self
 pub struct Bt2446B
-pub fn Bt2446B::hdr_peak_nits(&self) -> f32
-pub fn Bt2446B::new(f32, f32) -> Self
-pub fn Bt2446B::sdr_peak_nits(&self) -> f32
+pub fn Bt2446B::new(zenpixels::hdr::Nits, zenpixels::hdr::Nits) -> Self
+pub const fn Bt2446B::source_peak(&self) -> zenpixels::hdr::Nits
+pub const fn Bt2446B::target_peak(&self) -> zenpixels::hdr::Nits
 pub const fn Bt2446B::pipeline_managed() -> Bt2446BPipelineManaged
-pub struct Bt2446BPipelineManaged
+#[non_exhaustive] pub struct Bt2446BPipelineManaged
 pub struct Bt2446C
-pub fn Bt2446C::hdr_peak_nits(&self) -> f32
-pub fn Bt2446C::inverse_tone_curve(&self, f32) -> f32
-pub fn Bt2446C::new(f32, f32) -> Self
-pub fn Bt2446C::sdr_peak_nits(&self) -> f32
-pub fn Bt2446C::tone_curve(&self, f32) -> f32
-pub fn Bt2446C::with_params(f32, f32, f32, f32, f32, f32, f32) -> Self
+pub const fn Bt2446C::crosstalk_alpha(&self) -> f32
+pub fn Bt2446C::map_nits(&self, f32) -> f32
+pub fn Bt2446C::new(zenpixels::hdr::Nits, zenpixels::hdr::Nits) -> Self
+pub const fn Bt2446C::source_peak(&self) -> zenpixels::hdr::Nits
+pub const fn Bt2446C::target_peak(&self) -> zenpixels::hdr::Nits
+pub fn Bt2446C::unmap_nits(&self, f32) -> f32
+pub fn Bt2446C::with_crosstalk(self, f32) -> Self
+pub fn Bt2446C::with_k1_k3(self, f32, f32) -> Self
 pub const fn Bt2446C::pipeline_managed() -> Bt2446CPipelineManaged
-pub struct Bt2446CPipelineManaged
-pub struct CompiledFilmicSpline
-pub fn CompiledFilmicSpline::apply_spline(&self, f32) -> f32
-pub fn CompiledFilmicSpline::for_hdr_peak(f32) -> Self
-pub fn CompiledFilmicSpline::luma(&self) -> [f32; 3]
-pub fn CompiledFilmicSpline::new(&FilmicSplineConfig) -> Self
-pub fn CompiledFilmicSpline::with_luma(&FilmicSplineConfig, [f32; 3]) -> Self
+#[non_exhaustive] pub struct Bt2446CPipelineManaged
+pub const fn Bt2446CPipelineManaged::with_crosstalk(self, f32) -> Self
+pub const fn Bt2446CPipelineManaged::with_k1_k3(self, f32, f32) -> Self
+pub struct FilmicSpline
+pub const fn FilmicSpline::diffuse_white(&self) -> zenpixels::hdr::DiffuseWhite
+pub fn FilmicSpline::for_hdr_peak(zenpixels::hdr::Nits) -> Self
+pub fn FilmicSpline::for_peaks(zenpixels::hdr::Nits, zenpixels::hdr::DiffuseWhite) -> Self
+pub const fn FilmicSpline::luma(&self) -> [f32; 3]
+pub fn FilmicSpline::new(&FilmicSplineConfig) -> Self
+pub const fn FilmicSpline::primaries(&self) -> zenpixels::color::Primaries
+pub const fn FilmicSpline::with_diffuse_white(self, zenpixels::hdr::DiffuseWhite) -> Self
+pub fn FilmicSpline::with_primaries(self, zenpixels::color::Primaries) -> Self
+pub fn FilmicSpline::pipeline_managed() -> FilmicSplinePipelineManaged
 #[non_exhaustive] pub struct FilmicSplineConfig
 pub FilmicSplineConfig::balance: f32
 pub FilmicSplineConfig::black_point_source: f32
@@ -158,63 +160,65 @@ pub FilmicSplineConfig::output_power: f32
 pub FilmicSplineConfig::saturation: f32
 pub FilmicSplineConfig::white_point_source: f32
 pub FilmicSplineConfig::white_point_target: f32
-pub struct HableFilmic [also: gainmap]
-pub struct LumaFn<F: core::ops::function::Fn(f32) -> f32>(pub F) [also: gainmap]
-pub struct LumaGainMapSplitter<T: gainmap::LumaToneMap> [also: gainmap]
-pub fn gainmap::LumaGainMapSplitter<T>::apply_row(&self, &[f32], &[f32], &mut [f32], u8)
-pub fn gainmap::LumaGainMapSplitter<T>::apply_row_weighted(&self, &[f32], &[f32], &mut [f32], u8, f32)
-pub fn gainmap::LumaGainMapSplitter<T>::config(&self) -> &gainmap::SplitConfig
-pub fn gainmap::LumaGainMapSplitter<T>::curve(&self) -> &T
-pub fn gainmap::LumaGainMapSplitter<T>::new(T, gainmap::SplitConfig) -> Self
-pub fn gainmap::LumaGainMapSplitter<T>::split_row(&self, &[f32], &mut [f32], &mut [f32], u8, &mut gainmap::SplitStats)
-pub struct SplitConfig [also: gainmap]
-pub SplitConfig::alternate_offset: f32
-pub SplitConfig::base_offset: f32
-pub SplitConfig::luma_weights: [f32; 3]
-pub SplitConfig::max_log2: f32
-pub SplitConfig::min_log2: f32
-pub SplitConfig::pre_desaturate: f32
-pub struct SplitStats [also: gainmap]
-pub SplitStats::clipped_sdr_pixels: u32
-pub SplitStats::observed_max_log2: f32
-pub SplitStats::observed_min_log2: f32
-pub const LUMA_BT2020: [f32; 3]
-pub const LUMA_BT709: [f32; 3]
-pub const LUMA_P3: [f32; 3]
-pub trait LumaToneMap [also: gainmap]
-pub fn LumaToneMap::hdr_headroom_linear(&self) -> f32
-pub fn LumaToneMap::map_luma(&self, f32) -> f32
+pub const fn FilmicSplineConfig::with_balance(self, f32) -> Self
+pub const fn FilmicSplineConfig::with_black_point_source(self, f32) -> Self
+pub const fn FilmicSplineConfig::with_black_point_target(self, f32) -> Self
+pub const fn FilmicSplineConfig::with_contrast(self, f32) -> Self
+pub const fn FilmicSplineConfig::with_grey_point_target(self, f32) -> Self
+pub const fn FilmicSplineConfig::with_latitude(self, f32) -> Self
+pub const fn FilmicSplineConfig::with_output_power(self, f32) -> Self
+pub const fn FilmicSplineConfig::with_saturation(self, f32) -> Self
+pub const fn FilmicSplineConfig::with_white_point_source(self, f32) -> Self
+pub const fn FilmicSplineConfig::with_white_point_target(self, f32) -> Self
+#[non_exhaustive] pub struct FilmicSplinePipelineManaged
+pub const fn FilmicSplinePipelineManaged::diffuse_white(&self) -> zenpixels::hdr::DiffuseWhite
+pub const fn FilmicSplinePipelineManaged::primaries(&self) -> zenpixels::color::Primaries
+pub const fn FilmicSplinePipelineManaged::with_config(self, FilmicSplineConfig) -> Self
+pub const fn FilmicSplinePipelineManaged::with_diffuse_white(self, zenpixels::hdr::DiffuseWhite) -> Self
+pub const fn FilmicSplinePipelineManaged::with_primaries(self, zenpixels::color::Primaries) -> Self
+pub struct Mobius
+pub fn Mobius::from_peaks(zenpixels::hdr::Nits, zenpixels::hdr::Nits, f32) -> Self
+pub const fn Mobius::knee(&self) -> f32
+pub fn Mobius::map_channel(&self, f32) -> f32
+pub fn Mobius::new(f32, f32) -> Self
+pub const fn Mobius::peak_ratio(&self) -> f32
+pub const fn Mobius::pipeline_managed(f32) -> MobiusPipelineManaged
+#[non_exhaustive] pub struct MobiusPipelineManaged
+pub const fn MobiusPipelineManaged::knee(&self) -> f32
+pub const DEFAULT_MOBIUS_KNEE: f32
 pub trait ToneMap
 pub fn ToneMap::map_into(&self, &[f32], &mut [f32], u8)
 pub fn ToneMap::map_rgb(&self, [f32; 3]) -> [f32; 3]
+pub fn ToneMap::map_rgba_strip(&self, &mut [[f32; 4]])
 pub fn ToneMap::map_row(&self, &mut [f32], u8)
-pub fn ToneMap::map_strip_simd(&self, &mut [[f32; 3]])
-pub type Result<T> = core::result::Result<T, Error>
+pub fn ToneMap::map_strip(&self, &mut [[f32; 3]])
+pub type Bt2390 = Bt2408
 
-## trait impls (19 types)
+## trait impls (20 types)
 
 &T: gainmap::LumaToneMap
-Bt2408PipelineManaged: Clone, Copy, Debug, Default, Eq, PartialEq, zenpixels_convert::tonemap::tone_mapper::ToneMapper
-Bt2408Tonemapper: Clone, Debug, ToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
-Bt2446B: Clone, Debug, ToneMap, gainmap::LumaToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+AnchoredCurve: Clone, Copy, Debug, PartialEq, ToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+Bt2408: Clone, Copy, Debug, ToneMap, gainmap::LumaToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+Bt2408PipelineManaged: Clone, Copy, Debug, Default, PartialEq, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+Bt2446B: Clone, Copy, Debug, ToneMap, gainmap::LumaToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
 Bt2446BPipelineManaged: Clone, Copy, Debug, Default, Eq, PartialEq, zenpixels_convert::tonemap::tone_mapper::ToneMapper
-Bt2446C: Clone, Debug, ToneMap, gainmap::LumaToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
-Bt2446CPipelineManaged: Clone, Copy, Debug, Default, Eq, PartialEq, zenpixels_convert::tonemap::tone_mapper::ToneMapper
-CompiledFilmicSpline: Clone, Debug, ToneMap, gainmap::LumaToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+Bt2446C: Clone, Copy, Debug, ToneMap, gainmap::LumaToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+Bt2446CPipelineManaged: Clone, Copy, Debug, Default, PartialEq, zenpixels_convert::tonemap::tone_mapper::ToneMapper
 EetfSpace: Clone, Copy, Debug, Default, Eq, PartialEq
-Error: Clone, Debug, Display, Eq, Error, PartialEq
+FilmicSpline: Clone, Copy, Debug, ToneMap, gainmap::LumaToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
 FilmicSplineConfig: Clone, Copy, Debug, Default, PartialEq
+FilmicSplinePipelineManaged: Clone, Copy, Debug, Default, PartialEq, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+Mobius: Clone, Copy, Debug, PartialEq, ToneMap, gainmap::LumaToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+MobiusPipelineManaged: Clone, Copy, Debug, Default, PartialEq, zenpixels_convert::tonemap::tone_mapper::ToneMapper
 alloc::boxed::Box<T>: gainmap::LumaToneMap
 curves::AgxLook: Clone, Copy, Debug, Eq, PartialEq
-curves::ToneMapCurve: Clone, Copy, Debug, PartialEq, ToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
-gainmap::Bt2408Yrgb: gainmap::LumaToneMap
-gainmap::HableFilmic: Clone, Copy, Debug, Default, gainmap::LumaToneMap
+curves::ToneMapCurve: Clone, Copy, Debug, Eq, PartialEq, ToneMap, gainmap::LumaToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
 gainmap::LumaFn<F>: f32> gainmap::LumaToneMap
-gainmap::SplitConfig: Clone, Copy, Debug, Default
-gainmap::SplitStats: Clone, Copy, Debug, Default
+gainmap::SplitConfig: Clone, Copy, Debug, Default, PartialEq
+gainmap::SplitStats: Clone, Copy, Debug, Default, PartialEq
 
 ## auto traits
 
-16 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+17 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 gainmap::LumaFn<F>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
 gainmap::LumaGainMapSplitter<T>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe

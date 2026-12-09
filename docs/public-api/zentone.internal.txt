@@ -9,24 +9,35 @@
 
 ## summary
 #
-#   inherent methods                            2
-#   trait roster entries (type × trait)        18
+#   inherent methods                            3
+#   trait roster entries (type × trait)        25
 #
 # per-module pub lines:
-#   (root)                            2
+#   (root)                            1
+#   curves                            1
+#   experimental                      1
 
-## items (2 lines)
+## items (3 lines)
 
-pub fn Bt2408PipelineManaged::assert_fields_are_eq(&self)
-pub fn Error::assert_fields_are_eq(&self)
+pub fn FilmicSpline::apply_spline(&self, f32) -> f32
+pub fn curves::ToneMapCurve::assert_fields_are_eq(&self)
+pub fn experimental::Error::assert_fields_are_eq(&self)
 
-## trait impls (18 types)
+## trait impls (25 types)
 
+AnchoredCurve: TrivialClone
+Bt2408: TrivialClone
 Bt2408PipelineManaged: TrivialClone
+Bt2446B: TrivialClone
 Bt2446BPipelineManaged: TrivialClone
+Bt2446C: TrivialClone
 Bt2446CPipelineManaged: TrivialClone
 EetfSpace: TrivialClone
+FilmicSpline: TrivialClone
 FilmicSplineConfig: TrivialClone
+FilmicSplinePipelineManaged: TrivialClone
+Mobius: TrivialClone
+MobiusPipelineManaged: TrivialClone
 curves::AgxLook: TrivialClone
 curves::ToneMapCurve: TrivialClone
 experimental::Aces2Config: TrivialClone
@@ -37,6 +48,5 @@ experimental::ProfileLuminance<'a>: TrivialClone
 experimental::ProfilePerChannel<'a>: TrivialClone
 experimental::aces_encodings::AscCdl: TrivialClone
 experimental::aces_encodings::ReferenceGamutCompression: TrivialClone
-gainmap::HableFilmic: TrivialClone
 gainmap::SplitConfig: TrivialClone
 gainmap::SplitStats: TrivialClone

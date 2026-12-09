@@ -22,6 +22,7 @@ mod aces2_simd;
 pub mod aces_encodings;
 mod adaptive;
 pub mod detect;
+mod error;
 mod profile;
 mod streaming;
 
@@ -32,5 +33,6 @@ pub use aces2_display::{
     DisplayEotf,
 };
 pub use adaptive::{AdaptiveTonemapper, FitConfig, FitStats};
+pub use error::{Error, Result};
 pub use profile::{ProfileLuminance, ProfilePerChannel, ProfileToneCurve};
 pub use streaming::{StreamingTonemapConfig, StreamingTonemapper};

@@ -12,6 +12,10 @@
 
 use zentone::*;
 
+fn nits(v: f32) -> Nits {
+    Nits::new_positive_or_panic(v)
+}
+
 // ============================================================================
 // BT.2408: SDR values below knee should be near-identity
 // ============================================================================
@@ -23,7 +27,7 @@ fn bt2408_preserves_sdr_below_knee() {
     // the knee produces a ratio that depends on the PQ transfer function,
     // not a simple linear ratio. Verify that small SDR values produce
     // correspondingly small outputs (monotonic, bounded).
-    let tm = Bt2408Tonemapper::new(4000.0, 3000.0);
+    let tm = Bt2408::new(nits(4000.0), nits(3000.0));
 
     let sdr_values = [0.001, 0.01, 0.05, 0.1, 0.2, 0.4];
     let mut prev_out = 0.0_f32;
@@ -49,7 +53,7 @@ fn bt2408_preserves_sdr_below_knee() {
 #[test]
 fn bt2408_identity_when_no_compression_needed() {
     // content=1000, display=1000 → ks=1.0, everything passes through.
-    let tm = Bt2408Tonemapper::new(1000.0, 1000.0);
+    let tm = Bt2408::new(nits(1000.0), nits(1000.0));
     let values = [0.0, 0.01, 0.1, 0.5, 0.9, 1.0];
     for &v in &values {
         let out = tm.map_rgb([v, v, v]);
@@ -76,7 +80,7 @@ fn bt2446c_linear_segment_is_proportional() {
     //   k1 · (hdr_peak / sdr_peak) = 0.83802 · 10 ≈ 8.3802.
     // For inputs ≤ 0.06 (= 60 nits, still below the 69.81-nit knee on
     // a 1000-nit-peak source) the output sits on the linear branch.
-    let tm = Bt2446C::new(1000.0, 100.0);
+    let tm = Bt2446C::new(nits(1000.0), nits(100.0));
     let normalized_slope = 0.83802_f32 * (1000.0 / 100.0);
 
     for &v in &[0.001_f32, 0.005, 0.01, 0.03, 0.06] {
@@ -106,7 +110,7 @@ fn classical_curves() -> Vec<(&'static str, Box<dyn ToneMap>)> {
         ("Clamp", Box::new(ToneMapCurve::Clamp)),
         (
             "FilmicSpline",
-            Box::new(CompiledFilmicSpline::new(&FilmicSplineConfig::default())),
+            Box::new(FilmicSpline::new(&FilmicSplineConfig::default())),
         ),
     ]
 }
@@ -117,9 +121,9 @@ fn classical_curves() -> Vec<(&'static str, Box<dyn ToneMap>)> {
 /// doesn't make sense — expansion is their correct behavior.
 fn itu_curves() -> Vec<(&'static str, Box<dyn ToneMap>)> {
     vec![
-        ("Bt2408", Box::new(Bt2408Tonemapper::new(4000.0, 1000.0))),
-        ("Bt2446B", Box::new(Bt2446B::new(4000.0, 100.0))),
-        ("Bt2446C", Box::new(Bt2446C::new(4000.0, 100.0))),
+        ("Bt2408", Box::new(Bt2408::new(nits(4000.0), nits(1000.0)))),
+        ("Bt2446B", Box::new(Bt2446B::new(nits(4000.0), nits(100.0)))),
+        ("Bt2446C", Box::new(Bt2446C::new(nits(4000.0), nits(100.0)))),
     ]
 }
 
@@ -229,12 +233,15 @@ fn curves_4x_headroom() -> Vec<(&'static str, Box<dyn ToneMap>)> {
         ("AcesAp1", Box::new(ToneMapCurve::AcesAp1)),
         ("AgxDefault", Box::new(ToneMapCurve::Agx(AgxLook::Default))),
         // BT.2408 with 4× headroom: content=800 nits, display=203 nits
-        ("Bt2408_4x", Box::new(Bt2408Tonemapper::new(800.0, 203.0))),
-        // BT.2446C with 4× headroom
-        ("Bt2446C_4x", Box::new(Bt2446C::new(800.0, 203.0))),
+        ("Bt2408_4x", Box::new(Bt2408::new(nits(800.0), nits(203.0)))),
+        // BT.2446C with 4× headroom (allows BT.2446-1 Table 1 super-whites up to 1.23)
+        (
+            "Bt2446C_4x",
+            Box::new(Bt2446C::new(nits(800.0), nits(203.0))),
+        ),
         (
             "FilmicSpline_4x",
-            Box::new(CompiledFilmicSpline::for_hdr_peak(4.0)),
+            Box::new(FilmicSpline::for_hdr_peak(nits(812.0))),
         ),
     ]
 }
@@ -250,10 +257,13 @@ fn sdr_quarter_range_low_distortion_4x() {
             let out = tm.map_rgb([v, v, v]);
             let l = 0.2126 * out[0] + 0.7152 * out[1] + 0.0722 * out[2];
             // Output should be in a reasonable range: not crushed to zero,
-            // not blown past 0.8 for these small inputs.
+            // not blown past ~0.9 for scene-referred / BT.2408 curves (BT.2446C
+            // allows BT.2446-1 Table 1 super-whites up to 1.23, so 200 nits =
+            // 0.25 × 800 maps to ~0.904 on its 100-nit reference scale).
+            let max_l = if name == "Bt2446C_4x" { 1.0 } else { 0.9 };
             assert!(
-                l > v * 0.1 && l < 0.9,
-                "{name}: input={v}, output_lum={l:.4} (expected {:.4}..0.9)",
+                l > v * 0.1 && l < max_l,
+                "{name}: input={v}, output_lum={l:.4} (expected {:.4}..{max_l})",
                 v * 0.1
             );
         }
@@ -268,9 +278,10 @@ fn sdr_mid_range_bounded_compression_4x() {
         for &v in &[0.3, 0.5, 0.7] {
             let out = tm.map_rgb([v, v, v]);
             let l = 0.2126 * out[0] + 0.7152 * out[1] + 0.0722 * out[2];
+            let max_l = if name == "Bt2446C_4x" { 1.24 } else { 1.01 };
             assert!(
-                l > 0.1 && l < 1.01,
-                "{name}: SDR mid {v} → {l:.4} (expected 0.1..1.0)"
+                l > 0.1 && l < max_l,
+                "{name}: SDR mid {v} → {l:.4} (expected 0.1..{max_l})"
             );
         }
     }
@@ -283,9 +294,10 @@ fn sdr_white_decent_brightness_4x() {
     for (name, tm) in curves_4x_headroom() {
         let out = tm.map_rgb([1.0, 1.0, 1.0]);
         let l = 0.2126 * out[0] + 0.7152 * out[1] + 0.0722 * out[2];
+        let max_l = if name == "Bt2446C_4x" { 1.24 } else { 1.01 };
         assert!(
-            l > 0.4 && l <= 1.01,
-            "{name}: SDR white 1.0 → {l:.4} (expected 0.4..1.0)"
+            l > 0.4 && l <= max_l,
+            "{name}: SDR white 1.0 → {l:.4} (expected 0.4..{max_l})"
         );
     }
 }
@@ -316,10 +328,11 @@ fn highlights_compress_not_clip_4x() {
             "{name}: 2× HDR ({hdr_2x_l:.4}) not brighter than SDR white ({sdr_white_l:.4})"
         );
 
-        // 4× (peak) should be near but not above 1.0
+        // 4× (peak) should be near but not above curve ceiling (1.23 super-white for BT.2446C)
+        let max_l = if name == "Bt2446C_4x" { 1.24 } else { 1.01 };
         assert!(
-            hdr_4x_l <= 1.01,
-            "{name}: 4× peak luminance {hdr_4x_l:.4} exceeds 1.0"
+            hdr_4x_l <= max_l,
+            "{name}: 4× peak luminance {hdr_4x_l:.4} exceeds {max_l}"
         );
     }
 }
