@@ -52,7 +52,6 @@
 use crate::math::{exp2f, log2f};
 use crate::{Bt2408Tonemapper, Bt2446B, Bt2446C, CompiledFilmicSpline, ToneMap, ToneMapCurve};
 use alloc::vec;
-use linear_srgb::default::{linear_to_pq, pq_to_linear};
 
 /// A scalar luma tone curve: `Y_HDR` (linear, ≥0) → `Y_SDR` (linear).
 ///
@@ -737,12 +736,33 @@ pub fn pq_to_normalized_linear_row(in_out: &mut [f32], channels: u8, content_pea
         "content_peak_nits must be positive"
     );
     let scale = 10000.0 / content_peak_nits;
-    let ch = channels as usize;
-    for px in in_out.chunks_exact_mut(ch) {
-        px[0] = pq_to_linear(px[0]) * scale;
-        px[1] = pq_to_linear(px[1]) * scale;
-        px[2] = pq_to_linear(px[2]) * scale;
-        // alpha (px[3]) untouched
+    match channels {
+        3 => {
+            let len = in_out.len() - (in_out.len() % 3);
+            let slice = &mut in_out[..len];
+            linear_srgb::default::pq_to_linear_slice(slice);
+            for v in slice.iter_mut() {
+                *v *= scale;
+            }
+        }
+        4 => {
+            let mut buf = [[0.0_f32; 3]; 256];
+            for chunk in in_out.chunks_mut(256 * 4) {
+                let (rgba, _) = chunk.as_chunks_mut::<4>();
+                let n = rgba.len();
+                for (dst, src) in buf[..n].iter_mut().zip(rgba.iter()) {
+                    *dst = [src[0], src[1], src[2]];
+                }
+                let rgb = &mut buf[..n];
+                linear_srgb::default::pq_to_linear_slice(rgb.as_flattened_mut());
+                for (dst, src) in rgba.iter_mut().zip(rgb.iter()) {
+                    dst[0] = src[0] * scale;
+                    dst[1] = src[1] * scale;
+                    dst[2] = src[2] * scale;
+                }
+            }
+        }
+        _ => unreachable!(),
     }
 }
 
@@ -755,12 +775,33 @@ pub fn normalized_linear_to_pq_row(in_out: &mut [f32], channels: u8, content_pea
         "content_peak_nits must be positive"
     );
     let inv_scale = content_peak_nits / 10000.0;
-    let ch = channels as usize;
-    for px in in_out.chunks_exact_mut(ch) {
-        px[0] = linear_to_pq(px[0] * inv_scale);
-        px[1] = linear_to_pq(px[1] * inv_scale);
-        px[2] = linear_to_pq(px[2] * inv_scale);
-        // alpha untouched
+    match channels {
+        3 => {
+            let len = in_out.len() - (in_out.len() % 3);
+            let slice = &mut in_out[..len];
+            for v in slice.iter_mut() {
+                *v *= inv_scale;
+            }
+            linear_srgb::default::linear_to_pq_slice(slice);
+        }
+        4 => {
+            let mut buf = [[0.0_f32; 3]; 256];
+            for chunk in in_out.chunks_mut(256 * 4) {
+                let (rgba, _) = chunk.as_chunks_mut::<4>();
+                let n = rgba.len();
+                for (dst, src) in buf[..n].iter_mut().zip(rgba.iter()) {
+                    *dst = [src[0] * inv_scale, src[1] * inv_scale, src[2] * inv_scale];
+                }
+                let rgb = &mut buf[..n];
+                linear_srgb::default::linear_to_pq_slice(rgb.as_flattened_mut());
+                for (dst, src) in rgba.iter_mut().zip(rgb.iter()) {
+                    dst[0] = src[0];
+                    dst[1] = src[1];
+                    dst[2] = src[2];
+                }
+            }
+        }
+        _ => unreachable!(),
     }
 }
 
@@ -812,23 +853,40 @@ pub fn hlg_to_normalized_linear_row_with_mode(
     // After OOTF, output is display-linear in [0, 1] where 1.0 = display_peak_nits.
     // Rescale so 1.0 = content_peak_nits.
     let scale = display_peak_nits / content_peak_nits;
-    let ch = channels as usize;
-    for px in in_out.chunks_exact_mut(ch) {
-        let scene = [
-            linear_srgb::default::hlg_to_linear(px[0]),
-            linear_srgb::default::hlg_to_linear(px[1]),
-            linear_srgb::default::hlg_to_linear(px[2]),
-        ];
-        let display = match mode {
-            crate::pipeline::HlgOotfMode::Exact => crate::hlg::hlg_ootf(scene, gamma),
+    let apply_rgb = |rgb: &mut [[f32; 3]]| {
+        linear_srgb::default::hlg_to_linear_slice(rgb.as_flattened_mut());
+        match mode {
+            crate::pipeline::HlgOotfMode::Exact => crate::hlg::hlg_ootf_row_simd(rgb, gamma),
             crate::pipeline::HlgOotfMode::LibultrahdrCompat => {
-                crate::hlg::hlg_ootf_approx(scene, gamma)
+                crate::hlg::hlg_ootf_approx_row_simd(rgb, gamma)
             }
-        };
-        px[0] = display[0] * scale;
-        px[1] = display[1] * scale;
-        px[2] = display[2] * scale;
-        // alpha untouched
+        }
+        for v in rgb.as_flattened_mut() {
+            *v *= scale;
+        }
+    };
+    match channels {
+        3 => {
+            let (rgb, _) = in_out.as_chunks_mut::<3>();
+            apply_rgb(rgb);
+        }
+        4 => {
+            let mut buf = [[0.0_f32; 3]; 256];
+            for chunk in in_out.chunks_mut(256 * 4) {
+                let (rgba, _) = chunk.as_chunks_mut::<4>();
+                let n = rgba.len();
+                for (dst, src) in buf[..n].iter_mut().zip(rgba.iter()) {
+                    *dst = [src[0], src[1], src[2]];
+                }
+                apply_rgb(&mut buf[..n]);
+                for (dst, src) in rgba.iter_mut().zip(buf[..n].iter()) {
+                    dst[0] = src[0];
+                    dst[1] = src[1];
+                    dst[2] = src[2];
+                }
+            }
+        }
+        _ => unreachable!(),
     }
 }
 
@@ -865,22 +923,42 @@ pub fn normalized_linear_to_hlg_row_with_mode(
     );
     let gamma = crate::hlg::hlg_system_gamma(display_peak_nits);
     let inv_scale = content_peak_nits / display_peak_nits;
-    let ch = channels as usize;
-    for px in in_out.chunks_exact_mut(ch) {
-        // Undo display normalization.
-        let display = [px[0] * inv_scale, px[1] * inv_scale, px[2] * inv_scale];
-        // Inverse OOTF → scene-linear.
-        let scene = match mode {
-            crate::pipeline::HlgOotfMode::Exact => crate::hlg::hlg_inverse_ootf(display, gamma),
-            crate::pipeline::HlgOotfMode::LibultrahdrCompat => {
-                crate::hlg::hlg_inverse_ootf_approx(display, gamma)
+    let apply_rgb = |rgb: &mut [[f32; 3]]| {
+        for v in rgb.as_flattened_mut() {
+            *v *= inv_scale;
+        }
+        match mode {
+            crate::pipeline::HlgOotfMode::Exact => {
+                crate::hlg::hlg_inverse_ootf_row_simd(rgb, gamma)
             }
-        };
-        // Scene-linear → HLG wire via OETF.
-        px[0] = linear_srgb::default::linear_to_hlg(scene[0]);
-        px[1] = linear_srgb::default::linear_to_hlg(scene[1]);
-        px[2] = linear_srgb::default::linear_to_hlg(scene[2]);
-        // alpha untouched
+            crate::pipeline::HlgOotfMode::LibultrahdrCompat => {
+                crate::hlg::hlg_inverse_ootf_approx_row_simd(rgb, gamma)
+            }
+        }
+        linear_srgb::default::linear_to_hlg_slice(rgb.as_flattened_mut());
+    };
+    match channels {
+        3 => {
+            let (rgb, _) = in_out.as_chunks_mut::<3>();
+            apply_rgb(rgb);
+        }
+        4 => {
+            let mut buf = [[0.0_f32; 3]; 256];
+            for chunk in in_out.chunks_mut(256 * 4) {
+                let (rgba, _) = chunk.as_chunks_mut::<4>();
+                let n = rgba.len();
+                for (dst, src) in buf[..n].iter_mut().zip(rgba.iter()) {
+                    *dst = [src[0], src[1], src[2]];
+                }
+                apply_rgb(&mut buf[..n]);
+                for (dst, src) in rgba.iter_mut().zip(buf[..n].iter()) {
+                    dst[0] = src[0];
+                    dst[1] = src[1];
+                    dst[2] = src[2];
+                }
+            }
+        }
+        _ => unreachable!(),
     }
 }
 
@@ -907,7 +985,7 @@ pub fn normalized_linear_to_hlg_buffer(
 ) -> Option<zenpixels::PixelBuf> {
     use zenpixels::{PixelFormat, Primaries, SampleLayout, Transfer};
     let fmt = src.format();
-    let channels: u8 = if fmt.layout() == SampleLayout::RGBF32 {
+    let channels: usize = if fmt.layout() == SampleLayout::RGBF32 {
         3
     } else if fmt.layout() == SampleLayout::RGBAF32 {
         4
@@ -924,22 +1002,28 @@ pub fn normalized_linear_to_hlg_buffer(
         _ => return None,
     };
     let (w, h) = (src.width(), src.height());
-    let row_floats = w as usize * channels as usize;
-    let mut row_buf = alloc::vec::Vec::with_capacity(row_floats);
+    let mut rgb_row = alloc::vec::Vec::with_capacity(w as usize);
     let mut samples = alloc::vec::Vec::with_capacity(w as usize * h as usize * 3);
+    let px_bytes = channels * 4;
     for row_bytes in src.rows() {
-        row_buf.clear();
-        row_buf.extend(
-            row_bytes
-                .chunks_exact(4)
-                .map(|c| f32::from_ne_bytes([c[0], c[1], c[2], c[3]])),
-        );
-        if let Some(m) = to_bt2020 {
-            crate::gamut::apply_matrix_row(m, &mut row_buf, channels);
+        rgb_row.clear();
+        for px in row_bytes.chunks_exact(px_bytes) {
+            let r = f32::from_ne_bytes([px[0], px[1], px[2], px[3]]);
+            let g = f32::from_ne_bytes([px[4], px[5], px[6], px[7]]);
+            let b = f32::from_ne_bytes([px[8], px[9], px[10], px[11]]);
+            rgb_row.push([r, g, b]);
         }
-        normalized_linear_to_hlg_row(&mut row_buf, channels, display_peak_nits, content_peak_nits);
-        for px in row_buf.chunks_exact(channels as usize) {
-            for &c in &px[..3] {
+        if let Some(m) = to_bt2020 {
+            crate::gamut::apply_matrix_row_simd(m, &mut rgb_row);
+        }
+        normalized_linear_to_hlg_row(
+            rgb_row.as_flattened_mut(),
+            3,
+            display_peak_nits,
+            content_peak_nits,
+        );
+        for px in &rgb_row {
+            for &c in px {
                 samples.push((c.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16);
             }
         }

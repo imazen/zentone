@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zentone.txt 266 lines (supported surface) | zentone.features.txt 198 added (features: avx512,experimental,hdr-shootout,std,zenpixels) | zentone.internal.txt 22 lines (22 hidden + 0 excluded-feature)
+# files: zentone.txt 266 lines (supported surface) | zentone.features.txt 214 added (features: avx512,experimental,hdr-shootout,std,zenpixels,zenpixels-convert) | zentone.internal.txt 26 lines (26 hidden + 0 excluded-feature)
 # arch-unique surface: (none — portable on every target)
 
 ## summary
@@ -18,7 +18,7 @@
 #   inherent methods                           62
 #   struct fields                              57
 #   enum variants                              40
-#   trait roster entries (type × trait)        62
+#   trait roster entries (type × trait)        68
 #   auto-trait-complete types                  16
 #   auto-trait exceptions                       2
 #
@@ -281,9 +281,9 @@ pub type Result<T> = core::result::Result<T, Error>
 ## trait impls (19 types)
 
 &T: gainmap::LumaToneMap
-Bt2408Tonemapper: ToneMap
-Bt2446B: ToneMap, gainmap::LumaToneMap
-Bt2446C: ToneMap, gainmap::LumaToneMap
+Bt2408Tonemapper: Clone, Debug, ToneMap
+Bt2446B: Clone, Debug, ToneMap, gainmap::LumaToneMap
+Bt2446C: Clone, Debug, ToneMap, gainmap::LumaToneMap
 CompiledFilmicSpline: Clone, Debug, ToneMap, gainmap::LumaToneMap
 EetfSpace: Clone, Copy, Debug, Default, Eq, PartialEq
 Error: Clone, Debug, Display, Eq, Error, PartialEq

@@ -75,6 +75,7 @@ pub enum EetfSpace {
 /// // Output is display-normalized: 1.0 = 1000 nits.
 /// assert!(sdr.iter().all(|&c| (0.0..=1.0).contains(&c)));
 /// ```
+#[derive(Debug, Clone)]
 pub struct Bt2408Tonemapper {
     content_min_pq: f32,
     content_range_pq: f32,

@@ -45,6 +45,7 @@ use crate::ToneMap;
 /// let sdr = curve.map_rgb([0.5, 0.5, 0.5]);
 /// assert!(sdr.iter().all(|&c| (0.0..=1.0).contains(&c)));
 /// ```
+#[derive(Debug, Clone)]
 pub struct Bt2446B {
     /// Breakpoint luminance (normalized to input peak).
     breakpoint: f32,

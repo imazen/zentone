@@ -75,6 +75,7 @@ pub(crate) const BT2446C_MAX_LINEAR: f32 = 1.229_71;
 /// let back_nits = curve.inverse_tone_curve(y_sdr_nits);
 /// assert!((back_nits - y_hdr_nits).abs() < 1e-2);
 /// ```
+#[derive(Debug, Clone)]
 pub struct Bt2446C {
     k1: f32,
     k2: f32,

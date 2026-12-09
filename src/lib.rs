@@ -220,6 +220,9 @@
 
 extern crate alloc;
 
+#[cfg(feature = "zenpixels-convert")]
+whereat::define_at_crate_info!();
+
 mod bt2408;
 mod bt2446b;
 mod bt2446c;
@@ -239,6 +242,9 @@ mod tone_map;
 #[cfg(feature = "experimental")]
 pub mod experimental;
 
+#[cfg(feature = "zenpixels-convert")]
+mod zenpixels_convert;
+
 pub use bt2408::{Bt2408Tonemapper, EetfSpace};
 pub use bt2446b::Bt2446B;
 pub use bt2446c::Bt2446C;
@@ -251,6 +257,10 @@ pub use gainmap::{
 };
 pub use scratch::TonemapScratch;
 pub use tone_map::ToneMap;
+#[cfg(feature = "zenpixels-convert")]
+pub use zenpixels_convert::{
+    Bt2408PipelineManaged, Bt2446BPipelineManaged, Bt2446CPipelineManaged,
+};
 
 /// BT.709 / sRGB luminance coefficients `[0.2126, 0.7152, 0.0722]`.
 pub const LUMA_BT709: [f32; 3] = [0.2126, 0.7152, 0.0722];
