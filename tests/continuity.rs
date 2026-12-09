@@ -5,35 +5,11 @@
 //! input samples. These tests use 100k samples across [0, peak] and
 //! flag any step > threshold as a failure.
 
-use zentone::gamut::{BT2020_TO_BT709, apply_matrix, soft_clip};
 use zentone::*;
 
 fn all_configs() -> Vec<(&'static str, Box<dyn ToneMap>, f32)> {
     // (name, tonemapper, input_peak)
     vec![
-        ("Reinhard", Box::new(ToneMapCurve::Reinhard), 10.0),
-        (
-            "ExtReinhard",
-            Box::new(ToneMapCurve::ExtendedReinhard {
-                l_max: 4.0,
-                luma: LUMA_BT709,
-            }),
-            10.0,
-        ),
-        (
-            "ReinhardJodie",
-            Box::new(ToneMapCurve::ReinhardJodie { luma: LUMA_BT709 }),
-            10.0,
-        ),
-        (
-            "TunedReinhard",
-            Box::new(ToneMapCurve::TunedReinhard {
-                content_max_nits: 4000.0,
-                display_max_nits: 250.0,
-                luma: LUMA_BT709,
-            }),
-            10.0,
-        ),
         ("Narkowicz", Box::new(ToneMapCurve::Narkowicz), 10.0),
         ("HableFilmic", Box::new(ToneMapCurve::HableFilmic), 10.0),
         ("AcesAp1", Box::new(ToneMapCurve::AcesAp1), 10.0),
@@ -471,116 +447,6 @@ fn per_channel_sweep_monotonic() {
     assert!(
         failures.is_empty(),
         "Per-channel monotonicity violations:\n{}",
-        failures.join("\n")
-    );
-}
-
-// ============================================================================
-// Pipeline spike detection: PQ neutral ramp through full pipeline
-// ============================================================================
-
-#[test]
-fn pq_pipeline_no_luminance_spikes() {
-    use zentone::TonemapScratch;
-    use zentone::pipeline::tonemap_pq_row_simd;
-
-    let tonemappers: Vec<(&str, Box<dyn ToneMap>)> = vec![
-        ("Bt2408", Box::new(Bt2408Tonemapper::new(4000.0, 1000.0))),
-        ("Reinhard", Box::new(ToneMapCurve::Reinhard)),
-        ("AgxDefault", Box::new(ToneMapCurve::Agx(AgxLook::Default))),
-    ];
-
-    let n = 10_000;
-    let mut failures = Vec::new();
-    let mut scratch = TonemapScratch::new();
-
-    for (name, tm) in &tonemappers {
-        // PQ neutral ramp
-        let mut pq_row: Vec<[f32; 3]> = Vec::with_capacity(n);
-        for i in 0..n {
-            let nits = 4000.0 * (i as f32 / n as f32);
-            let pq = linear_srgb::default::linear_to_pq(nits / 10000.0);
-            pq_row.push([pq, pq, pq]);
-        }
-
-        let mut out = vec![[0.0_f32; 3]; n];
-        tonemap_pq_row_simd(&mut scratch, &pq_row, &mut out, tm.as_ref());
-
-        for i in 1..n - 1 {
-            let prev = lum(out[i - 1]);
-            let cur = lum(out[i]);
-            let next = lum(out[i + 1]);
-
-            let spike = cur - prev.max(next);
-            if spike > 0.005 {
-                failures.push(format!(
-                    "{name}: PQ pipeline spike at pixel {i}: prev={prev:.4}, cur={cur:.4}, next={next:.4}"
-                ));
-                if failures.len() >= 5 {
-                    break;
-                }
-            }
-
-            // Also check monotonicity
-            if cur < prev - 1e-5 {
-                failures.push(format!(
-                    "{name}: PQ pipeline non-monotonic at pixel {i}: {prev:.6} > {cur:.6}"
-                ));
-                if failures.len() >= 5 {
-                    break;
-                }
-            }
-        }
-    }
-
-    assert!(
-        failures.is_empty(),
-        "PQ pipeline spikes/non-monotonic:\n{}",
-        failures.join("\n")
-    );
-}
-
-// ============================================================================
-// Gamut clamp spike detection: soft_clip should not create brightness spikes
-// ============================================================================
-
-#[test]
-fn soft_clip_no_luminance_spikes_on_gamut_sweep() {
-    let n = 10_000;
-    let mut failures = Vec::new();
-
-    // Sweep saturated BT.2020 colors through gamut convert + soft_clip
-    for sweep_ch in 0..3 {
-        let mut prev_lum = -1.0_f32;
-        let mut prev_prev_lum = -1.0_f32;
-
-        for i in 0..n {
-            let v = 2.0 * (i as f32 / n as f32); // 0 to 2 linear
-            let mut bt2020 = [0.3, 0.3, 0.3];
-            bt2020[sweep_ch] = v;
-
-            let bt709 = apply_matrix(&BT2020_TO_BT709, bt2020);
-            let clipped = soft_clip(bt709);
-            let l = lum(clipped);
-
-            if i >= 2 {
-                let spike = prev_lum - prev_prev_lum.max(l);
-                if spike > 0.005 {
-                    failures.push(format!(
-                        "soft_clip ch{sweep_ch}: spike at v={v:.4}: \
-                         prev_prev={prev_prev_lum:.4}, prev={prev_lum:.4}, cur={l:.4}"
-                    ));
-                }
-            }
-
-            prev_prev_lum = prev_lum;
-            prev_lum = l;
-        }
-    }
-
-    assert!(
-        failures.is_empty(),
-        "Soft clip luminance spikes:\n{}",
         failures.join("\n")
     );
 }

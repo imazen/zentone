@@ -490,9 +490,11 @@ impl ToneMapper for ToneMapCurve {
     ) -> Result<PreparedMapper, At<ConvertError>> {
         check_pulse(pulse)?;
         validate_peaks(ctx.source_peak_nits, ctx.target_peak_nits)?;
-        let in_scale = match self.input_peak_nits() {
-            Some(peak) if peak.is_finite() && peak > 0.0 => ctx.source_peak_nits / peak,
-            _ => 1.0,
+        let in_scale = match *self {
+            // `Bt2390 { source_peak, target_peak }` with `source_peak <= 1.0`
+            // already expects `[0, 1]` peak-normalized input.
+            ToneMapCurve::Bt2390 { source_peak, .. } if source_peak <= 1.0 => 1.0,
+            _ => ctx.source_peak_nits / HDR_REF_WHITE_NITS,
         };
         Ok(PreparedMapper::Streaming(Box::new(ToneMapStripExecutor {
             curve: *self,
@@ -502,10 +504,6 @@ impl ToneMapper for ToneMapCurve {
 
     fn name(&self) -> &'static str {
         match *self {
-            ToneMapCurve::Reinhard => "reinhard",
-            ToneMapCurve::ExtendedReinhard { .. } => "reinhard-extended",
-            ToneMapCurve::ReinhardJodie { .. } => "reinhard-jodie",
-            ToneMapCurve::TunedReinhard { .. } => "reinhard-tuned",
             ToneMapCurve::Narkowicz => "narkowicz",
             ToneMapCurve::HableFilmic => "hable-filmic",
             ToneMapCurve::AcesAp1 => "aces-ap1",
@@ -521,9 +519,6 @@ impl ToneMapper for ToneMapCurve {
     fn working_primaries_for(&self, _target: Primaries) -> Primaries {
         match *self {
             ToneMapCurve::AcesAp1 | ToneMapCurve::Agx(_) => Primaries::Bt709,
-            ToneMapCurve::ExtendedReinhard { luma, .. }
-            | ToneMapCurve::ReinhardJodie { luma }
-            | ToneMapCurve::TunedReinhard { luma, .. } => primaries_for_luma(luma),
             _ => Primaries::Bt2020,
         }
     }

@@ -11,12 +11,21 @@
 //! Experimental. Behind the `experimental` feature flag.
 
 use crate::Bt2408Tonemapper;
-// The `reinhard_simple` / `reinhard_extended` imports are publicly deprecated
-// (see `curves.rs` — superseded by `Bt2446A` per the 2026-06-22 shootout) but
-// the experimental curve-detector still matches fitted LUTs against them so it
-// can identify legacy HDR/SDR pairs encoded with the older curves.
-#[allow(deprecated)]
-use crate::curves::{filmic_narkowicz, hable_filmic, reinhard_extended, reinhard_simple};
+use crate::curves::{filmic_narkowicz, hable_filmic};
+
+#[inline]
+fn reinhard_simple_ref(x: f32) -> f32 {
+    if x <= 0.0 { 0.0 } else { x / (1.0 + x) }
+}
+
+#[inline]
+fn reinhard_extended_ref(l_in: f32, l_max: f32) -> f32 {
+    if l_in <= 0.0 {
+        0.0
+    } else {
+        (l_in / (1.0 + l_in)) * (1.0 + l_in / (l_max * l_max))
+    }
+}
 
 /// Result of curve detection.
 #[derive(Debug, Clone)]
@@ -60,9 +69,6 @@ pub enum DetectedParams {
 ///
 /// Returns the best match if the RMS error is below the threshold, or
 /// `None` if no curve matches well enough.
-// `reinhard_simple` and `reinhard_extended` are publicly deprecated; this
-// detector still references them to identify legacy HDR/SDR pairs.
-#[allow(deprecated)]
 pub fn detect_standard(lut: &[f32], max_hdr: f32, threshold: f32) -> Option<DetectedCurve> {
     let n = lut.len();
     if n < 256 {
@@ -74,7 +80,7 @@ pub fn detect_standard(lut: &[f32], max_hdr: f32, threshold: f32) -> Option<Dete
     // Parameterless curves
     type ScalarCurve = fn(f32) -> f32;
     let parameterless: &[(&str, ScalarCurve)] = &[
-        ("Reinhard", reinhard_simple as fn(f32) -> f32),
+        ("Reinhard", reinhard_simple_ref as fn(f32) -> f32),
         ("Narkowicz", filmic_narkowicz),
         ("HableFilmic", hable_filmic),
     ];
@@ -96,7 +102,7 @@ pub fn detect_standard(lut: &[f32], max_hdr: f32, threshold: f32) -> Option<Dete
     // Extended Reinhard: search l_max in [1, max_hdr*2]
     let l_max_candidates = [1.0, 2.0, 4.0, 8.0, 16.0, max_hdr, max_hdr * 2.0];
     for &l_max in &l_max_candidates {
-        let rms = compute_rms(lut, max_hdr, |x| reinhard_extended(x, l_max).min(1.0));
+        let rms = compute_rms(lut, max_hdr, |x| reinhard_extended_ref(x, l_max).min(1.0));
         if rms < threshold {
             let candidate = DetectedCurve {
                 name: "ExtendedReinhard",
@@ -182,13 +188,9 @@ mod tests {
             .collect()
     }
 
-    // Deliberately exercises the deprecated Reinhard curves: `detect_standard`
-    // must keep recognising them in third-party LUTs until they are removed in
-    // the next breaking release.
-    #[allow(deprecated)]
     #[test]
     fn detect_reinhard() {
-        let lut = generate_lut(4.0, reinhard_simple);
+        let lut = generate_lut(4.0, reinhard_simple_ref);
         let result = detect_standard(&lut, 4.0, 0.01);
         assert!(result.is_some(), "should detect reinhard");
         let r = result.unwrap();
@@ -212,14 +214,10 @@ mod tests {
         assert_eq!(result.unwrap().name, "HableFilmic");
     }
 
-    // Deliberately exercises the deprecated Reinhard curves: `detect_standard`
-    // must keep recognising them in third-party LUTs until they are removed in
-    // the next breaking release.
-    #[allow(deprecated)]
     #[test]
     fn detect_extended_reinhard() {
         let l_max = 4.0;
-        let lut = generate_lut(4.0, |x| reinhard_extended(x, l_max));
+        let lut = generate_lut(4.0, |x| reinhard_extended_ref(x, l_max));
         let result = detect_standard(&lut, 4.0, 0.01);
         assert!(result.is_some(), "should detect extended reinhard");
         let r = result.unwrap();

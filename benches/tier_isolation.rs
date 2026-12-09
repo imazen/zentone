@@ -93,7 +93,6 @@ fn bench_tiers(c: &mut Criterion) {
     set_simd(true);
     eprintln!("[tier_isolation] comparing {TIER_NAME} vs forced scalar");
 
-    let reinhard = ToneMapCurve::Reinhard;
     let narkowicz = ToneMapCurve::Narkowicz;
     let hable = ToneMapCurve::HableFilmic;
     let aces = ToneMapCurve::AcesAp1;
@@ -103,7 +102,6 @@ fn bench_tiers(c: &mut Criterion) {
     };
     let agx = ToneMapCurve::Agx(AgxLook::Default);
 
-    bench_one(c, "reinhard", &reinhard);
     bench_one(c, "narkowicz", &narkowicz);
     bench_one(c, "hable_filmic", &hable);
     bench_one(c, "aces_ap1", &aces);

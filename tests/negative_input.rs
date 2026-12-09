@@ -26,29 +26,6 @@ struct CurveCase {
 fn all_curves() -> Vec<CurveCase> {
     vec![
         CurveCase {
-            name: "Reinhard",
-            curve: Box::new(ToneMapCurve::Reinhard),
-        },
-        CurveCase {
-            name: "ExtReinhard",
-            curve: Box::new(ToneMapCurve::ExtendedReinhard {
-                l_max: 4.0,
-                luma: LUMA_BT709,
-            }),
-        },
-        CurveCase {
-            name: "ReinhardJodie",
-            curve: Box::new(ToneMapCurve::ReinhardJodie { luma: LUMA_BT709 }),
-        },
-        CurveCase {
-            name: "TunedReinhard",
-            curve: Box::new(ToneMapCurve::TunedReinhard {
-                content_max_nits: 4000.0,
-                display_max_nits: 250.0,
-                luma: LUMA_BT709,
-            }),
-        },
-        CurveCase {
             name: "Narkowicz",
             curve: Box::new(ToneMapCurve::Narkowicz),
         },
@@ -78,6 +55,13 @@ fn all_curves() -> Vec<CurveCase> {
         CurveCase {
             name: "AgxGolden",
             curve: Box::new(ToneMapCurve::Agx(AgxLook::Golden)),
+        },
+        CurveCase {
+            name: "Mobius",
+            curve: Box::new(ToneMapCurve::Mobius {
+                source_peak: 4.0,
+                knee: 0.30,
+            }),
         },
         CurveCase {
             name: "Clamp",

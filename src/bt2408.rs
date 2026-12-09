@@ -402,16 +402,6 @@ impl ToneMap for Bt2408Tonemapper {
             }
         }
     }
-
-    #[inline]
-    fn input_peak_nits(&self) -> Option<f32> {
-        Some(self.content_max_nits)
-    }
-
-    #[inline]
-    fn expects_bt709_primaries(&self) -> bool {
-        self.space == EetfSpace::Yrgb && self.luma == crate::LUMA_BT709
-    }
 }
 
 #[cfg(test)]

@@ -24,15 +24,16 @@ pub const FUZZ_CURVE_VARIANTS: u8 = 14;
 /// Build the curve for a variant index in `0..FUZZ_CURVE_VARIANTS`.
 pub fn fuzz_curve_for_variant(variant: u8) -> Box<dyn zentone::ToneMap> {
     use zentone::*;
-    let luma = LUMA_BT709;
     match variant {
-        0 => Box::new(ToneMapCurve::Reinhard),
-        1 => Box::new(ToneMapCurve::ExtendedReinhard { l_max: 4.0, luma }),
-        2 => Box::new(ToneMapCurve::ReinhardJodie { luma }),
-        3 => Box::new(ToneMapCurve::TunedReinhard {
-            content_max_nits: 4000.0,
-            display_max_nits: 250.0,
-            luma,
+        // Slots 0..=3 previously held the deprecated Reinhard family; keep the
+        // 14-slot modulus stable for committed regression seeds and exercise
+        // remaining curves instead.
+        0 => Box::new(Bt2446C::new(1000.0, 100.0)),
+        1 => Box::new(Bt2408Tonemapper::max_rgb(4000.0, 1000.0)),
+        2 => Box::new(Bt2408Tonemapper::ictcp(4000.0, 1000.0)),
+        3 => Box::new(ToneMapCurve::Mobius {
+            source_peak: 4.0,
+            knee: 0.30,
         }),
         4 => Box::new(ToneMapCurve::Narkowicz),
         5 => Box::new(ToneMapCurve::HableFilmic),

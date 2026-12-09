@@ -1192,7 +1192,7 @@ struct Tables {
 ///
 /// Input is ACES2065-1: convert from other scene-linear encodings with a
 /// primaries matrix first (e.g. via `zenpixels-convert` or
-/// [`crate::gamut::apply_matrix`]). Output is display-linear; apply the
+/// (convert from BT.2020/BT.709/P3 first). Output is display-linear; apply the
 /// display's OETF afterwards. For SDR 100-nit targets that means `1.0` is
 /// diffuse white; for a 1000-nit PQ target the output reaches `10.0`.
 #[derive(Debug, Clone)]
@@ -1665,8 +1665,7 @@ impl ToneMap for Aces2OutputTransform {
     /// display-linear (limiting primaries) out.
     ///
     /// Because input primaries are AP0 rather than BT.2020/BT.709, convert to
-    /// AP0 before calling rather than passing directly to
-    /// [`crate::pipeline::tonemap_pq_row_simd`].
+    /// AP0 before calling.
     #[inline]
     fn map_rgb(&self, rgb: [f32; 3]) -> [f32; 3] {
         self.forward(rgb)

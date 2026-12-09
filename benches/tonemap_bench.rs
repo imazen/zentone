@@ -83,17 +83,6 @@ fn bench_curve(c: &mut Criterion, name: &str, curve: &dyn ToneMap) {
 
 fn curves_benchmark(c: &mut Criterion) {
     // Stateless curves via ToneMapCurve
-    let reinhard = ToneMapCurve::Reinhard;
-    let ext_reinhard = ToneMapCurve::ExtendedReinhard {
-        l_max: 4.0,
-        luma: LUMA_BT709,
-    };
-    let jodie = ToneMapCurve::ReinhardJodie { luma: LUMA_BT709 };
-    let tuned = ToneMapCurve::TunedReinhard {
-        content_max_nits: 4000.0,
-        display_max_nits: 250.0,
-        luma: LUMA_BT709,
-    };
     let narkowicz = ToneMapCurve::Narkowicz;
     let hable_filmic = ToneMapCurve::HableFilmic;
     let aces = ToneMapCurve::AcesAp1;
@@ -104,12 +93,12 @@ fn curves_benchmark(c: &mut Criterion) {
     let agx_default = ToneMapCurve::Agx(AgxLook::Default);
     let agx_punchy = ToneMapCurve::Agx(AgxLook::Punchy);
     let agx_golden = ToneMapCurve::Agx(AgxLook::Golden);
+    let mobius = ToneMapCurve::Mobius {
+        source_peak: 4.0,
+        knee: 0.30,
+    };
     let clamp = ToneMapCurve::Clamp;
 
-    bench_curve(c, "reinhard", &reinhard);
-    bench_curve(c, "ext_reinhard", &ext_reinhard);
-    bench_curve(c, "reinhard_jodie", &jodie);
-    bench_curve(c, "tuned_reinhard", &tuned);
     bench_curve(c, "narkowicz", &narkowicz);
     bench_curve(c, "hable_filmic", &hable_filmic);
     bench_curve(c, "aces_ap1", &aces);
@@ -117,6 +106,7 @@ fn curves_benchmark(c: &mut Criterion) {
     bench_curve(c, "agx_default", &agx_default);
     bench_curve(c, "agx_punchy", &agx_punchy);
     bench_curve(c, "agx_golden", &agx_golden);
+    bench_curve(c, "mobius", &mobius);
     bench_curve(c, "clamp", &clamp);
 
     // Stateful curves
@@ -167,7 +157,7 @@ fn zentone_full_pipeline(c: &mut Criterion) {
     let mut dst_u8 = vec![0u8; src_f32.len()];
 
     let curves: &[(&str, ToneMapCurve)] = &[
-        ("reinhard", ToneMapCurve::Reinhard),
+        ("narkowicz", ToneMapCurve::Narkowicz),
         ("hable", ToneMapCurve::HableFilmic),
         ("aces", ToneMapCurve::AcesAp1),
         ("agx_default", ToneMapCurve::Agx(AgxLook::Default)),

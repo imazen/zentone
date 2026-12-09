@@ -99,18 +99,6 @@ fn bt2446c_linear_segment_is_proportional() {
 /// SDR range (0–1) is compressed but stays recognizable.
 fn classical_curves() -> Vec<(&'static str, Box<dyn ToneMap>)> {
     vec![
-        ("Reinhard", Box::new(ToneMapCurve::Reinhard)),
-        (
-            "ExtReinhard",
-            Box::new(ToneMapCurve::ExtendedReinhard {
-                l_max: 4.0,
-                luma: LUMA_BT709,
-            }),
-        ),
-        (
-            "ReinhardJodie",
-            Box::new(ToneMapCurve::ReinhardJodie { luma: LUMA_BT709 }),
-        ),
         ("Narkowicz", Box::new(ToneMapCurve::Narkowicz)),
         ("HableFilmic", Box::new(ToneMapCurve::HableFilmic)),
         ("AcesAp1", Box::new(ToneMapCurve::AcesAp1)),
@@ -236,18 +224,6 @@ fn neutral_sdr_stays_neutral() {
 /// All curves configured for 4× headroom (typical HDR photo/game content).
 fn curves_4x_headroom() -> Vec<(&'static str, Box<dyn ToneMap>)> {
     vec![
-        ("Reinhard", Box::new(ToneMapCurve::Reinhard)),
-        (
-            "ExtReinhard_4x",
-            Box::new(ToneMapCurve::ExtendedReinhard {
-                l_max: 4.0,
-                luma: LUMA_BT709,
-            }),
-        ),
-        (
-            "ReinhardJodie",
-            Box::new(ToneMapCurve::ReinhardJodie { luma: LUMA_BT709 }),
-        ),
         ("Narkowicz", Box::new(ToneMapCurve::Narkowicz)),
         ("HableFilmic", Box::new(ToneMapCurve::HableFilmic)),
         ("AcesAp1", Box::new(ToneMapCurve::AcesAp1)),

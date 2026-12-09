@@ -263,18 +263,6 @@ fn imazen26_scenes() -> Vec<(&'static str, Vec<f32>, PathBuf)> {
 
 fn all_tonemappers() -> Vec<(&'static str, Box<dyn ToneMap>)> {
     vec![
-        ("Reinhard", Box::new(ToneMapCurve::Reinhard)),
-        (
-            "ExtReinhard",
-            Box::new(ToneMapCurve::ExtendedReinhard {
-                l_max: 8.0,
-                luma: LUMA_BT709,
-            }),
-        ),
-        (
-            "ReinhardJodie",
-            Box::new(ToneMapCurve::ReinhardJodie { luma: LUMA_BT709 }),
-        ),
         ("Narkowicz", Box::new(ToneMapCurve::Narkowicz)),
         ("HableFilmic", Box::new(ToneMapCurve::HableFilmic)),
         ("AcesAp1", Box::new(ToneMapCurve::AcesAp1)),
@@ -413,8 +401,8 @@ fn main() {
             HEIGHT,
         );
 
-        // Reinhard as the similarity reference
-        let ref_output = apply_tonemap(&ToneMapCurve::Reinhard, hdr);
+        // HableFilmic as the similarity reference
+        let ref_output = apply_tonemap(&ToneMapCurve::HableFilmic, hdr);
         let ref_u8 = to_srgb_u8(&ref_output);
         let ref_triples = to_rgb_triples(&ref_u8);
         let ref_src = RgbSlice::new(&ref_triples, WIDTH as usize, HEIGHT as usize);

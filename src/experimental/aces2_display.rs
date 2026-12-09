@@ -629,9 +629,8 @@ impl ToneMap for Aces2DisplayTransform {
     /// display **code values** (OETF-encoded, not display-linear) out.
     ///
     /// Because input primaries are AP0 and output is already transfer-encoded,
-    /// do not pass this to [`crate::pipeline::tonemap_pq_row_simd`] or
-    /// [`crate::pipeline::tonemap_pq_to_srgb8_row_simd`] (which expect
-    /// BT.2020/BT.709 linear input and linear output).
+    /// call directly on ACES2065-1 (AP0) linear pixels rather than feeding
+    /// BT.2020/BT.709 strips expecting display-linear output.
     #[inline]
     fn map_rgb(&self, rgb: [f32; 3]) -> [f32; 3] {
         self.forward(rgb)

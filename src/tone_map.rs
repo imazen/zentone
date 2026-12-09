@@ -73,10 +73,9 @@ pub trait ToneMap {
     ///
     /// The default implementation calls [`map_rgb`](Self::map_rgb) per pixel.
     /// Concrete tonemap types can override this with a SIMD kernel for speed —
-    /// the fused pipeline kernels in [`crate::pipeline`] (the `_row_simd`
-    /// variants) call this method instead of `map_rgb` so the dispatch
-    /// indirection is amortized across a whole strip rather than paid per
-    /// pixel.
+    /// `zenpixels-convert`'s [`StripMapper`](zenpixels_convert::StripMapper)
+    /// integration calls this method so dispatch indirection is amortized across
+    /// an entire strip rather than paid per pixel.
     ///
     /// Overriding is purely a performance opt-in: callers see the same
     /// results either way. The provided default keeps every existing
@@ -87,42 +86,6 @@ pub trait ToneMap {
         for px in strip.iter_mut() {
             *px = self.map_rgb(*px);
         }
-    }
-
-    /// Physical luminance in nits (`cd/m²`) that corresponds to linear input
-    /// `1.0` for this tonemapper, if known.
-    ///
-    /// Used by the transfer-function pipelines in [`crate::pipeline`] to
-    /// rescale decoded PQ (`1.0 = 10 000 nits`) and HLG (`1.0 =
-    /// display_peak_nits`) linear light into the curve's expected domain before
-    /// invoking [`map_strip_simd`](Self::map_strip_simd):
-    ///
-    /// - Peak-normalized ITU curves ([`Bt2408Tonemapper`](crate::Bt2408Tonemapper),
-    ///   [`Bt2446B`](crate::Bt2446B), [`Bt2446C`](crate::Bt2446C)) return
-    ///   `Some(hdr_peak_nits)`.
-    /// - Scene-referred curves anchored at HDR Reference White
-    ///   ([`ToneMapCurve`](crate::ToneMapCurve),
-    ///   [`CompiledFilmicSpline`](crate::CompiledFilmicSpline)) return
-    ///   `Some(203.0)` (ITU-R BT.2408 diffuse white).
-    /// - Custom implementors default to `None` (no pipeline rescaling).
-    #[inline]
-    fn input_peak_nits(&self) -> Option<f32> {
-        None
-    }
-
-    /// Whether this tonemapper's internal matrices or luma weights expect
-    /// BT.709 / sRGB primaries rather than BT.2020.
-    ///
-    /// When `true`, the BT.2020 HDR pipelines in [`crate::pipeline`] apply the
-    /// `BT.2020 → BT.709` matrix **before** [`map_strip_simd`](Self::map_strip_simd)
-    /// (and still run hue-preserving soft-clipping afterwards) so BT.709-calibrated
-    /// curves such as [`ToneMapCurve::AcesAp1`](crate::ToneMapCurve::AcesAp1),
-    /// [`ToneMapCurve::Agx`](crate::ToneMapCurve::Agx), and BT.709-weighted
-    /// luma curves operate in their intended color space instead of double-shifting
-    /// BT.2020 primaries.
-    #[inline]
-    fn expects_bt709_primaries(&self) -> bool {
-        false
     }
 }
 
@@ -204,7 +167,7 @@ pub(crate) fn map_row_via_strip_simd<T: ToneMap + ?Sized>(tm: &T, row: &mut [f32
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AgxLook, LUMA_BT709, ToneMapCurve};
+    use crate::{AgxLook, ToneMapCurve};
 
     /// Build an RGB test row: interleaved triples in `[0, 4]` HDR range.
     fn synth_row_rgb(pixels: usize) -> alloc::vec::Vec<f32> {
@@ -234,18 +197,17 @@ mod tests {
 
     /// A fixed, arbitrary selection of curves that exercise all the internal
     /// dispatch branches.
-    fn sample_curves() -> [ToneMapCurve; 7] {
+    fn sample_curves() -> [ToneMapCurve; 6] {
         [
-            ToneMapCurve::Reinhard,
-            ToneMapCurve::ExtendedReinhard {
-                l_max: 4.0,
-                luma: LUMA_BT709,
-            },
-            ToneMapCurve::ReinhardJodie { luma: LUMA_BT709 },
             ToneMapCurve::Narkowicz,
             ToneMapCurve::HableFilmic,
             ToneMapCurve::AcesAp1,
             ToneMapCurve::Agx(AgxLook::Default),
+            ToneMapCurve::Mobius {
+                source_peak: 4.0,
+                knee: 0.30,
+            },
+            ToneMapCurve::Clamp,
         ]
     }
 
@@ -334,7 +296,7 @@ mod tests {
     /// `map_into` on RGBA must copy alpha from src, not from dst.
     #[test]
     fn map_into_rgba_writes_src_alpha_to_dst() {
-        let curve = ToneMapCurve::Reinhard;
+        let curve = ToneMapCurve::HableFilmic;
         let src = synth_row_rgba(4);
         // Pre-populate dst with a distinctly wrong alpha so we can tell
         // whether map_into overwrites it.
@@ -387,7 +349,7 @@ mod tests {
     #[should_panic(expected = "channels must be 3 or 4")]
     fn map_row_panics_on_bad_channels() {
         let mut row = [0.1_f32; 12];
-        ToneMapCurve::Reinhard.map_row(&mut row, 2);
+        ToneMapCurve::Narkowicz.map_row(&mut row, 2);
     }
 
     #[test]
@@ -395,33 +357,15 @@ mod tests {
     fn map_into_panics_on_bad_channels() {
         let src = [0.1_f32; 12];
         let mut dst = [0.0_f32; 12];
-        ToneMapCurve::Reinhard.map_into(&src, &mut dst, 5);
+        ToneMapCurve::Narkowicz.map_into(&src, &mut dst, 5);
     }
 
     /// Every `ToneMapCurve` variant must produce **finite** output for any
     /// finite input — including extreme magnitudes and negatives — and the
     /// scalar `map_rgb` must agree with the SIMD `map_row` on those inputs.
-    ///
-    /// Regression for the `ExtendedReinhard` fuzz finding (zentone#21): a large
-    /// finite luminance overflowed the `l_in * (1 + l_in/l_max²)` numerator to
-    /// +Inf, and a large *negative* channel then mapped to -Inf. The pre-fix
-    /// SIMD row path clamped negatives (`.max(zero)`) while the scalar path did
-    /// not, so the two diverged on exactly these inputs (and the existing parity
-    /// test only covered the well-behaved `[0, 4]` range).
     #[test]
     fn all_curves_finite_and_parity_on_extreme_inputs() {
         let all = [
-            ToneMapCurve::Reinhard,
-            ToneMapCurve::ExtendedReinhard {
-                l_max: 4.0,
-                luma: LUMA_BT709,
-            },
-            ToneMapCurve::ReinhardJodie { luma: LUMA_BT709 },
-            ToneMapCurve::TunedReinhard {
-                content_max_nits: 4000.0,
-                display_max_nits: 250.0,
-                luma: LUMA_BT709,
-            },
             ToneMapCurve::Narkowicz,
             ToneMapCurve::HableFilmic,
             ToneMapCurve::AcesAp1,

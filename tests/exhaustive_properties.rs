@@ -9,12 +9,8 @@
 //! monotonicity across the entire frame and catch per-row-processing bugs.
 
 #![allow(clippy::excessive_precision)]
-// `reinhard_simple` is publicly deprecated as of the 2026-06-22 audited HDR→SDR
-// shootout (superseded by `Bt2446A`). Exhaustive property tests still exercise
-// it for monotonicity / finite-output guarantees.
-#![allow(deprecated)]
 
-use zentone::curves::{aces_ap1, agx_tonemap, filmic_narkowicz, hable_filmic, reinhard_simple};
+use zentone::curves::{aces_ap1, agx_tonemap, filmic_narkowicz, hable_filmic};
 use zentone::*;
 
 // ============================================================================
@@ -63,41 +59,6 @@ struct Case {
 
 fn all_cases() -> Vec<Case> {
     vec![
-        Case {
-            name: "Reinhard",
-            tm: Box::new(ToneMapCurve::Reinhard),
-            sdr_bounded: true,
-            normalized_input: false,
-            monotonic: true,
-        },
-        Case {
-            name: "ExtReinhard",
-            tm: Box::new(ToneMapCurve::ExtendedReinhard {
-                l_max: 8.0,
-                luma: LUMA_BT709,
-            }),
-            sdr_bounded: true,
-            normalized_input: false,
-            monotonic: true,
-        },
-        Case {
-            name: "ReinhardJodie",
-            tm: Box::new(ToneMapCurve::ReinhardJodie { luma: LUMA_BT709 }),
-            sdr_bounded: true,
-            normalized_input: false,
-            monotonic: true,
-        },
-        Case {
-            name: "TunedReinhard",
-            tm: Box::new(ToneMapCurve::TunedReinhard {
-                content_max_nits: 4000.0,
-                display_max_nits: 250.0,
-                luma: LUMA_BT709,
-            }),
-            sdr_bounded: true,
-            normalized_input: false,
-            monotonic: true,
-        },
         Case {
             name: "Narkowicz",
             tm: Box::new(ToneMapCurve::Narkowicz),
@@ -411,19 +372,6 @@ fn full_frame_4k_row_monotonic_and_bounded() {
 /// Gainforge uses a different API — create_tone_mapper_rgb returns a
 /// SyncToneMapper8Bit trait object. For comparison, we call the scalar
 /// functions directly from gainforge's mappers and compare.
-
-#[test]
-fn gainforge_reinhard_matches() {
-    // gainforge Reinhard per-channel: x / (1 + x)
-    for &x in &GRID {
-        let zt = reinhard_simple(x);
-        let gf = x / (1.0 + x); // same formula
-        assert!(
-            (zt - gf).abs() < 1e-7,
-            "reinhard({x}): zentone={zt}, gainforge={gf}"
-        );
-    }
-}
 
 #[test]
 fn gainforge_hable_matches() {
