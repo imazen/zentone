@@ -15,6 +15,8 @@ HDR-to-SDR tone-mapping curves and a linear-light ISO 21496-1 / Ultra HDR gain-m
 
 zentone is a minimal curve library: it provides SIMD-accelerated HDR→SDR tone-mapping curves with typed `Nits`, `Primaries`, and `DiffuseWhite` APIs, and plugs directly into [`zenpixels-convert`](https://lib.rs/crates/zenpixels-convert) (`ToneMapper` DI) for pixel formats, bit depths (`u8`/`u10`/`u16`/`f16`/`f32`), channel layouts (`RGB`/`RGBA`/`BGRA`), CICP / ICC color spaces, transfer functions (PQ/HLG/sRGB/Gamma), primary conversion, custom diffuse white, and OKLch gamut compression.
 
+**Included curves & features:** ITU-R BT.2390-12 / BT.2408-8 PQ-domain EETF (`Bt2408` / `Bt2390` in `ICtCp`, `MaxRgb`, `Yrgb`, and `Rgb` spaces, with optional black-level lift), ITU-R BT.2446 Method B (`Bt2446B`) and Method C (`Bt2446C`, invertible in nits), Möbius (`Mobius`, libplacebo parity), darktable/Blender filmic spline (`FilmicSpline`), Blender AgX (`Agx` with `Default`, `Punchy`, and `Golden` looks), ACES AP1 (`AcesAp1`), Hable filmic (`HableFilmic`), Narkowicz (`Narkowicz`), `Clamp`, and ISO 21496-1 / Ultra HDR luma gain-map splitting (`gainmap::LumaGainMapSplitter`). ITU-R BT.2446 Method A lives in `zenpixels-convert` (`bt2446a` feature). Enabling the opt-in `experimental` feature adds ACES 2.0 Output & Display Transforms (`Aces2OutputTransform`, `Aces2DisplayTransform`), ACEScct / ACEScc, ASC CDL, ACES 1.3 Reference Gamut Compression (`aces`), adaptive LUT fitting (`AdaptiveTonemapper`), single-pass streaming local tonemapping (`StreamingTonemapper`), DNG `ProfileToneCurve`, and curve detection (`detect`).
+
 ## Quick start
 
 ```toml
