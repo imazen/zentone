@@ -8,6 +8,15 @@ adheres to semver.
 
 ## [Unreleased]
 
+### QUEUED BREAKING CHANGES
+
+<!-- Breaking changes that will ship together in the next major (or minor for 0.x) release.
+     Add items here as you discover them. Do NOT ship these piecemeal — batch them. -->
+
+(None queued.)
+
+## [0.3.0] - 2026-12-09
+
 ### Breaking (0.3.0 minimalism, typed APIs & unconditional `zenpixels-convert` DI)
 
 - **Unconditional `zenpixels-convert` dependency & DI:** Made `zenpixels-convert` (`0.6.1`), `zenpixels` (`0.6.0`), `how-far` (`0.1.0`), and `whereat` (`0.1.5`) unconditional dependencies (removing the opt-in `zenpixels` and `zenpixels-convert` features, as well as the retired no-op `hdr-shootout` and `__polyfit-tools` features). Every core curve (`Bt2408` / `Bt2390`, `Bt2446B`, `Bt2446C`, `Mobius`, `FilmicSpline`, `ToneMapCurve`, `AnchoredCurve`) plus pipeline-managed descriptors (`Bt2408PipelineManaged`, `Bt2446BPipelineManaged`, `Bt2446CPipelineManaged`, `MobiusPipelineManaged`, `FilmicSplinePipelineManaged`) implements `zenpixels_convert::ToneMapper` (whose prepared executor implements `StripMapper`), composing with `RowPlan` / `PixelPlan` across `u8`/`u16`/`f16`/`f32`, `RGB`/`RGBA`/`BGRA`, CICP/ICC color spaces, PQ/HLG/sRGB, BT.2020/P3/BT.709/AdobeRGB, custom `DiffuseWhite`, OKLch gamut compression, and `how_far::Pulse` cancellation.
@@ -44,13 +53,6 @@ adheres to semver.
 - **BT.2446 Method B & Method C spec compliance (#37):** Fixed `Bt2446B` breakpoint to `0.78^2.4 ≈ 0.55088` linear (78% non-linear BT.1886 per BT.2446-1 §5.2) with exact `C¹`-continuous log shoulder; raised `Bt2446C` linear output ceiling (scalar + SIMD) to `1.09^2.4 ≈ 1.22971` (109% non-linear BT.1886 per Table 1) and added the `alpha = 1/3` guard to SIMD.
 - **AgX linear output & negative clamping (#39):** Fixed `AgX` negative-folding (`.max(0.0)` instead of `.abs()`), clamped contrast polynomial `>= 0.0` (re-centered around `u = x - 0.5` for `50×` lower `f32` rounding noise), and applied the `2.2` display EOTF so `AgX` outputs display-linear light consistent with the `ToneMap` contract.
 - **Experimental ACES CDL/CAT, streaming seam, and DNG cubic spline (#41, #42):** Rejected invalid white points and zero destination cone responses in `chromatic_adaptation_matrix`; aligned `AscCdl` open-domain sign and `saturation == 0.0` with CLF/OCIO (unskipping all 44 extreme inverse golden rows); eliminated the post-`finish()` blur seam in `StreamingTonemapper` via consistent on-the-fly 3×3 neighborhood smoothing and fallible allocations; implemented textbook `C²` natural cubic spline interpolation in `ProfileToneCurve::from_xy_pairs` with input validation.
-
-### QUEUED BREAKING CHANGES
-
-<!-- Breaking changes that will ship together in the next major (or minor for 0.x) release.
-     Add items here as you discover them. Do NOT ship these piecemeal — batch them. -->
-
-(None queued.)
 
 ## [0.2.0] - 2026-12-09
 
