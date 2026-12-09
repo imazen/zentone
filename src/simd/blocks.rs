@@ -149,10 +149,15 @@ pub(crate) fn soft_clip_tier(token: Token, row: &mut [[f32; 3]]) {
             ga[i] = px[1];
             ba[i] = px[2];
         }
-        // Clamp negatives to 0 first (under-range from gamut matrix).
-        let r = f32x8::load_t(token, &ra).max(zero);
-        let g = f32x8::load_t(token, &ga).max(zero);
-        let b = f32x8::load_t(token, &ba).max(zero);
+        // Clamp negatives and NaNs to 0 first (under-range from gamut matrix).
+        // Use `simd_gt(zero)` blend rather than `.max(zero)` so NaN maps to 0.0
+        // identically on x86, ARM NEON (vmaxq_f32), and WASM128 (f32x4.max).
+        let r_raw = f32x8::load_t(token, &ra);
+        let g_raw = f32x8::load_t(token, &ga);
+        let b_raw = f32x8::load_t(token, &ba);
+        let r = f32x8::blend(r_raw.simd_gt(zero), r_raw, zero);
+        let g = f32x8::blend(g_raw.simd_gt(zero), g_raw, zero);
+        let b = f32x8::blend(b_raw.simd_gt(zero), b_raw, zero);
 
         let hi = r.max(g).max(b);
         let lo = r.min(g).min(b);
@@ -275,17 +280,15 @@ pub(crate) fn hlg_ootf_exact_tier(token: Token, row: &mut [[f32; 3]], k: f32) {
         let g = f32x8::load_t(token, &ga);
         let b = f32x8::load_t(token, &ba);
         let y = lr * r + lg * g + lb * b;
-        // pow_midp expects positive inputs. Lanes where Y <= 0 are forced to
-        // an all-zero pixel below via blend.
-        let y_safe = y.max(pos_eps);
+        // pow_midp requires normal positive inputs (>= f32::MIN_POSITIVE).
+        // Lanes where Y < MIN_POSITIVE (including <= 0, subnormals, and NaN)
+        // are zeroed to match scalar `hlg_ootf` / `hlg_inverse_ootf`.
+        let nz = y.simd_ge(pos_eps);
+        let y_safe = f32x8::blend(nz, y, pos_eps);
         let scale = y_safe.pow_midp(k);
-        let nz = y.simd_gt(zero);
-        let nr = (r * scale).to_array();
-        let ng = (g * scale).to_array();
-        let nb = (b * scale).to_array();
-        let or_arr = f32x8::blend(nz, f32x8::load_t(token, &nr), zero).to_array();
-        let og_arr = f32x8::blend(nz, f32x8::load_t(token, &ng), zero).to_array();
-        let ob_arr = f32x8::blend(nz, f32x8::load_t(token, &nb), zero).to_array();
+        let or_arr = f32x8::blend(nz, r * scale, zero).to_array();
+        let og_arr = f32x8::blend(nz, g * scale, zero).to_array();
+        let ob_arr = f32x8::blend(nz, b * scale, zero).to_array();
         for (i, px) in chunk.iter_mut().enumerate() {
             px[0] = or_arr[i];
             px[1] = og_arr[i];
@@ -293,14 +296,9 @@ pub(crate) fn hlg_ootf_exact_tier(token: Token, row: &mut [[f32; 3]], k: f32) {
         }
     }
     let tail = iter.into_remainder();
-    // Tail uses the per-pixel reference. The tail kernel takes `gamma`, so we
-    // recover it from `k` based on the caller's intent: not enough info
-    // without context, so callers pass either `forward_gamma` or `None`.
-    // Here we just call the per-pixel `pow_midp` formulation directly so the
-    // tail uses the same math as the SIMD chunk.
     for px in tail.iter_mut() {
         let y = LR * px[0] + LG * px[1] + LB * px[2];
-        if y <= 0.0 {
+        if !(y >= f32::MIN_POSITIVE) {
             *px = [0.0, 0.0, 0.0];
             continue;
         }
@@ -317,6 +315,8 @@ pub(crate) fn hlg_ootf_exact_tier(token: Token, row: &mut [[f32; 3]], k: f32) {
 /// inverse. Three per-channel `pow_midp` calls (no luminance coupling).
 #[archmage::magetypes(define(f32x8), v3, neon, wasm128, scalar)]
 pub(crate) fn hlg_ootf_approx_tier(token: Token, row: &mut [[f32; 3]], exponent: f32) {
+    let zero = f32x8::zero_t(token);
+    let pos_eps = f32x8::splat_t(token, f32::MIN_POSITIVE);
     let mut iter = row.chunks_exact_mut(8);
     for chunk in &mut iter {
         let mut ra = [0.0_f32; 8];
@@ -327,9 +327,30 @@ pub(crate) fn hlg_ootf_approx_tier(token: Token, row: &mut [[f32; 3]], exponent:
             ga[i] = px[1];
             ba[i] = px[2];
         }
-        let r = f32x8::load_t(token, &ra).pow_midp(exponent).to_array();
-        let g = f32x8::load_t(token, &ga).pow_midp(exponent).to_array();
-        let b = f32x8::load_t(token, &ba).pow_midp(exponent).to_array();
+        let r_raw = f32x8::load_t(token, &ra);
+        let g_raw = f32x8::load_t(token, &ga);
+        let b_raw = f32x8::load_t(token, &ba);
+        let r_nz = r_raw.simd_ge(pos_eps);
+        let g_nz = g_raw.simd_ge(pos_eps);
+        let b_nz = b_raw.simd_ge(pos_eps);
+        let r = f32x8::blend(
+            r_nz,
+            f32x8::blend(r_nz, r_raw, pos_eps).pow_midp(exponent),
+            zero,
+        )
+        .to_array();
+        let g = f32x8::blend(
+            g_nz,
+            f32x8::blend(g_nz, g_raw, pos_eps).pow_midp(exponent),
+            zero,
+        )
+        .to_array();
+        let b = f32x8::blend(
+            b_nz,
+            f32x8::blend(b_nz, b_raw, pos_eps).pow_midp(exponent),
+            zero,
+        )
+        .to_array();
         for (i, px) in chunk.iter_mut().enumerate() {
             px[0] = r[i];
             px[1] = g[i];
@@ -337,9 +358,21 @@ pub(crate) fn hlg_ootf_approx_tier(token: Token, row: &mut [[f32; 3]], exponent:
         }
     }
     for px in iter.into_remainder().iter_mut() {
-        px[0] = crate::math::powf(px[0], exponent);
-        px[1] = crate::math::powf(px[1], exponent);
-        px[2] = crate::math::powf(px[2], exponent);
+        px[0] = if px[0] >= f32::MIN_POSITIVE {
+            crate::math::powf(px[0], exponent)
+        } else {
+            0.0
+        };
+        px[1] = if px[1] >= f32::MIN_POSITIVE {
+            crate::math::powf(px[1], exponent)
+        } else {
+            0.0
+        };
+        px[2] = if px[2] >= f32::MIN_POSITIVE {
+            crate::math::powf(px[2], exponent)
+        } else {
+            0.0
+        };
     }
     // The `hlg` import keeps the doc link below resolvable in `cargo doc`.
     let _ = hlg::hlg_ootf_approx;

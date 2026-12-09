@@ -12,7 +12,7 @@
 
 use crate::math::powf;
 
-/// BT.709 luminance coefficients used in the HLG OOTF.
+/// BT.2020 / BT.2100 luminance coefficients used in the HLG OOTF.
 const LR: f32 = 0.2627;
 const LG: f32 = 0.6780;
 const LB: f32 = 0.0593;
@@ -52,7 +52,7 @@ pub fn hlg_system_gamma(display_peak_nits: f32) -> f32 {
 /// `gamma`: from [`hlg_system_gamma`].
 pub fn hlg_ootf(rgb: [f32; 3], gamma: f32) -> [f32; 3] {
     let ys = LR * rgb[0] + LG * rgb[1] + LB * rgb[2];
-    if ys <= 0.0 {
+    if !(ys >= f32::MIN_POSITIVE) {
         return [0.0, 0.0, 0.0];
     }
     let scale = powf(ys, gamma - 1.0);
@@ -64,7 +64,7 @@ pub fn hlg_ootf(rgb: [f32; 3], gamma: f32) -> [f32; 3] {
 /// Inverse of [`hlg_ootf`].
 pub fn hlg_inverse_ootf(rgb: [f32; 3], gamma: f32) -> [f32; 3] {
     let yd = LR * rgb[0] + LG * rgb[1] + LB * rgb[2];
-    if yd <= 0.0 {
+    if !(yd >= f32::MIN_POSITIVE) {
         return [0.0, 0.0, 0.0];
     }
     let inv_gamma = 1.0 / gamma;
@@ -79,9 +79,21 @@ pub fn hlg_inverse_ootf(rgb: [f32; 3], gamma: f32) -> [f32; 3] {
 /// [`hlg_ootf`] and is the spec-correct default.
 pub fn hlg_ootf_approx(rgb: [f32; 3], gamma: f32) -> [f32; 3] {
     [
-        powf(rgb[0], gamma),
-        powf(rgb[1], gamma),
-        powf(rgb[2], gamma),
+        if rgb[0] >= f32::MIN_POSITIVE {
+            powf(rgb[0], gamma)
+        } else {
+            0.0
+        },
+        if rgb[1] >= f32::MIN_POSITIVE {
+            powf(rgb[1], gamma)
+        } else {
+            0.0
+        },
+        if rgb[2] >= f32::MIN_POSITIVE {
+            powf(rgb[2], gamma)
+        } else {
+            0.0
+        },
     ]
 }
 
@@ -91,7 +103,23 @@ pub fn hlg_ootf_approx(rgb: [f32; 3], gamma: f32) -> [f32; 3] {
 /// the spec-correct inverse is [`hlg_inverse_ootf`].
 pub fn hlg_inverse_ootf_approx(rgb: [f32; 3], gamma: f32) -> [f32; 3] {
     let inv = 1.0 / gamma;
-    [powf(rgb[0], inv), powf(rgb[1], inv), powf(rgb[2], inv)]
+    [
+        if rgb[0] >= f32::MIN_POSITIVE {
+            powf(rgb[0], inv)
+        } else {
+            0.0
+        },
+        if rgb[1] >= f32::MIN_POSITIVE {
+            powf(rgb[1], inv)
+        } else {
+            0.0
+        },
+        if rgb[2] >= f32::MIN_POSITIVE {
+            powf(rgb[2], inv)
+        } else {
+            0.0
+        },
+    ]
 }
 
 /// Full HLG EOTF with display adaptation: HLG signal → display-linear.
@@ -303,6 +331,48 @@ mod tests {
         let out = hlg_to_display([0.75, 0.75, 0.75], 1000.0);
         for c in out {
             assert!(c.is_finite() && c > 0.0 && c < 1.0, "ref white: {c}");
+        }
+    }
+
+    #[test]
+    fn hlg_ootf_simd_matches_scalar_on_subnormals_nan_and_negatives() {
+        // Regression test for #36: subnormals, NaN, and negative wide-gamut channels
+        // must match between SIMD body and scalar/tail without NaN propagation.
+        let inputs = [
+            [1.0e-40_f32, 1.0e-40, 1.0e-40],
+            [f32::NAN, 0.5, 0.5],
+            [-0.05, 0.5, 0.5],
+            [0.0, 0.0, 0.0],
+            [0.2, 0.4, 0.6],
+            [1.0e-40, 0.0, 0.0],
+            [0.5, f32::NAN, 0.5],
+            [-1.0, -0.5, -0.2],
+            [1.0e-40, 1.0e-40, 1.0e-40],
+            [f32::NAN, 0.5, 0.5],
+            [-0.05, 0.5, 0.5],
+        ];
+        let mut exact_row = inputs;
+        hlg_inverse_ootf_row_simd(&mut exact_row, 1.2);
+        for (i, (&got, &src)) in exact_row.iter().zip(inputs.iter()).enumerate() {
+            let want = hlg_inverse_ootf(src, 1.2);
+            for ch in 0..3 {
+                assert!(
+                    got[ch].is_finite() && (got[ch] - want[ch]).abs() < 1e-6,
+                    "exact inv OOTF mismatch at px {i} ch {ch}: got {got:?}, want {want:?}"
+                );
+            }
+        }
+
+        let mut approx_row = inputs;
+        hlg_ootf_approx_row_simd(&mut approx_row, 1.2);
+        for (i, (&got, &src)) in approx_row.iter().zip(inputs.iter()).enumerate() {
+            let want = hlg_ootf_approx(src, 1.2);
+            for ch in 0..3 {
+                assert!(
+                    got[ch].is_finite() && (got[ch] - want[ch]).abs() < 1e-6,
+                    "approx OOTF mismatch at px {i} ch {ch}: got {got:?}, want {want:?}"
+                );
+            }
         }
     }
 }

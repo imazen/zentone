@@ -18,47 +18,55 @@
 
 /// Convert linear BT.2020 RGB to linear BT.709 RGB.
 ///
-/// Clipping may be needed after conversion — BT.2020 gamut is wider
-/// than BT.709, so some colors produce negative BT.709 values.
+/// Exact `f32` matrix derived from ITU-T H.273 Table 2 primaries and D65
+/// `(0.3127, 0.3290)` white point. Clipping may be needed after conversion —
+/// BT.2020 gamut is wider than BT.709, so some colors produce negative BT.709
+/// values.
+#[allow(clippy::excessive_precision)]
 pub const BT2020_TO_BT709: [[f32; 3]; 3] = [
-    [1.6605, -0.5876, -0.0728],
-    [-0.1246, 1.1329, -0.0083],
-    [-0.0182, -0.1006, 1.1187],
+    [1.660491, -0.58764112, -0.072849862],
+    [-0.12455048, 1.1328999, -0.0083494224],
+    [-0.018150764, -0.1005789, 1.1187297],
 ];
 
 /// Convert linear BT.709 RGB to linear BT.2020 RGB.
+#[allow(clippy::excessive_precision)]
 pub const BT709_TO_BT2020: [[f32; 3]; 3] = [
-    [0.6274, 0.3293, 0.0433],
-    [0.0691, 0.9195, 0.0114],
-    [0.0164, 0.0880, 0.8956],
+    [0.62740391, 0.32928303, 0.043313067],
+    [0.069097288, 0.91954041, 0.011362315],
+    [0.016391439, 0.088013306, 0.89559525],
 ];
 
 /// Convert linear Display P3 RGB to linear BT.709 RGB.
+#[allow(clippy::excessive_precision)]
 pub const P3_TO_BT709: [[f32; 3]; 3] = [
-    [1.2249, -0.2247, 0.0],
-    [-0.0420, 1.0419, 0.0],
-    [-0.0197, -0.0786, 1.0979],
+    [1.2249402, -0.22494018, 0.0],
+    [-0.042056955, 1.0420569, 0.0],
+    [-0.019637555, -0.078636043, 1.0982736],
 ];
 
 /// Convert linear BT.709 RGB to linear Display P3 RGB.
+#[allow(clippy::excessive_precision)]
 pub const BT709_TO_P3: [[f32; 3]; 3] = [
-    [0.8225, 0.1774, 0.0],
-    [0.0332, 0.9669, 0.0],
-    [0.0171, 0.0724, 0.9108],
+    [0.82246196, 0.17753804, 0.0],
+    [0.033194199, 0.96680582, 0.0],
+    [0.017082632, 0.072397441, 0.91051996],
 ];
 
 /// Convert linear BT.2020 RGB to linear Display P3 RGB.
+#[allow(clippy::excessive_precision)]
 pub const BT2020_TO_P3: [[f32; 3]; 3] = [
-    [1.3435, -0.2822, -0.0613],
-    [-0.0653, 1.0758, -0.0105],
-    [-0.0028, -0.0196, 1.0219],
+    [1.3435782, -0.28217968, -0.061398581],
+    [-0.065297455, 1.0757879, -0.010490463],
+    [0.0028217873, -0.019598495, 1.0167767],
 ];
 
 /// Convert linear Display P3 RGB to linear BT.2020 RGB.
+#[allow(clippy::excessive_precision)]
 pub const P3_TO_BT2020: [[f32; 3]; 3] = [
-    [0.7539, 0.1986, 0.0476],
-    [0.0457, 0.9418, 0.0125],
-    [0.0012, 0.0176, 0.9811],
+    [0.75383306, 0.19859737, 0.047569595],
+    [0.045743849, 0.94177723, 0.012478931],
+    [-0.0012103403, 0.017601717, 0.9836086],
 ];
 
 /// Apply a 3×3 matrix to an RGB triple (row-major).
@@ -716,6 +724,46 @@ mod tests {
                     "BT.2020 {color:?} → BT.709 clip[{i}] = {c}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn gamut_matrices_preserve_d65_white_and_correct_bt2020_p3_signs() {
+        // Regression test for #33: exact ITU-T H.273 D65 matrices with unit row sums
+        // and correct signs on BT2020_TO_P3[2][0] (+) / P3_TO_BT2020[2][0] (-).
+        assert!(
+            BT2020_TO_P3[2][0] > 0.0,
+            "BT2020_TO_P3[2][0] must be positive"
+        );
+        assert!(
+            P3_TO_BT2020[2][0] < 0.0,
+            "P3_TO_BT2020[2][0] must be negative"
+        );
+        for (name, m) in [
+            ("BT2020_TO_BT709", &BT2020_TO_BT709),
+            ("BT709_TO_BT2020", &BT709_TO_BT2020),
+            ("P3_TO_BT709", &P3_TO_BT709),
+            ("BT709_TO_P3", &BT709_TO_P3),
+            ("BT2020_TO_P3", &BT2020_TO_P3),
+            ("P3_TO_BT2020", &P3_TO_BT2020),
+        ] {
+            let white = apply_matrix(m, [1.0, 1.0, 1.0]);
+            for (ch, &v) in white.iter().enumerate() {
+                assert!(
+                    (v - 1.0).abs() < 1e-6,
+                    "{name} D65 white[{ch}] drifted to {v}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn soft_clip_row_simd_maps_nan_to_zero_across_body_and_tail() {
+        let mut row = [[f32::NAN, 0.5, 1.5]; 11];
+        soft_clip_row_simd(&mut row);
+        for (i, px) in row.iter().enumerate() {
+            assert_eq!(*px, soft_clip([f32::NAN, 0.5, 1.5]), "mismatch at px {i}");
+            assert!(px.iter().all(|c| c.is_finite() && (0.0..=1.0).contains(c)));
         }
     }
 }
