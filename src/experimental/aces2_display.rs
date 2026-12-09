@@ -105,9 +105,9 @@ impl DisplayEotf {
             Self::Linear => code_value,
             Self::St2084 => st2084_to_y(code_value) / REF_LUMINANCE,
             Self::Hlg => st2084_to_y(hlg_to_st2084_1000nits(code_value)) / REF_LUMINANCE,
-            Self::Gamma26 => powf(code_value, 2.6),
+            Self::Gamma26 => powf(code_value.max(0.0), 2.6),
             Self::Bt1886 => bt1886_fwd(code_value, 2.4),
-            Self::Gamma22 => powf(code_value, 2.2),
+            Self::Gamma22 => powf(code_value.max(0.0), 2.2),
             Self::SrgbPiecewise => moncurve_fwd(code_value, 2.4, 0.055),
         }
     }
@@ -179,6 +179,10 @@ fn bt1886_inv(l: f32, gamma: f32) -> f32 {
 
 /// `ST2084_to_Y`: PQ code value (full range) → cd/m².
 fn st2084_to_y(n: f32) -> f32 {
+    if !(n > 0.0) {
+        return 0.0;
+    }
+    let n = n.min(1.0);
     let np = powf(n, 1.0 / PQ_M2);
     let l = (np - PQ_C1).max(0.0) / (PQ_C2 - PQ_C3 * np);
     powf(l, 1.0 / PQ_M1) * PQ_C
@@ -186,6 +190,10 @@ fn st2084_to_y(n: f32) -> f32 {
 
 /// `Y_to_ST2084`: cd/m² → PQ code value (full range).
 fn y_to_st2084(c: f32) -> f32 {
+    if !(c > 0.0) {
+        return 0.0;
+    }
+    let c = c.min(PQ_C);
     let lm = powf(c / PQ_C, PQ_M1);
     powf((PQ_C1 + PQ_C2 * lm) / (1.0 + PQ_C3 * lm), PQ_M2)
 }
@@ -236,6 +244,9 @@ fn hlg_to_st2084_1000nits(hlg: f32) -> f32 {
 
 /// HLG OETF: scene-linear (`1/12` = nominal peak) → signal.
 fn hlg_oetf(x: f32) -> f32 {
+    if !(x > 0.0) {
+        return 0.0;
+    }
     if x <= 1.0 / 12.0 {
         sqrtf(3.0 * x)
     } else {
@@ -245,7 +256,13 @@ fn hlg_oetf(x: f32) -> f32 {
 
 /// HLG inverse OETF: signal → scene-linear.
 fn hlg_eotf(v: f32) -> f32 {
-    if (0.0..=0.5).contains(&v) {
+    if !(v > 0.0) {
+        return 0.0;
+    }
+    // Cap well above legal HLG super-white (~1.01) so `expf` never overflows to
+    // +Inf on hostile inputs while preserving OCIO super-white decoding parity.
+    let v = v.min(2.0);
+    if v <= 0.5 {
         v * v / 3.0
     } else {
         (expf((v - HLG_C) / HLG_A) + HLG_B) / 12.0
@@ -1048,5 +1065,56 @@ mod tests {
         }
         // Trait dispatch is the encoded forward.
         assert_eq!(ToneMap::map_rgb(&t, [0.18; 3]), t.forward([0.18; 3]));
+
+        // Issue #41: HDR presets & individual EOTFs must not produce NaNs on negative / hostile inputs.
+        assert_eq!(DisplayEotf::Hlg.decode(-1e-7), 0.0);
+        assert_eq!(DisplayEotf::Hlg.decode(-0.5), 0.0);
+        for eotf in [
+            DisplayEotf::St2084,
+            DisplayEotf::Hlg,
+            DisplayEotf::Gamma26,
+            DisplayEotf::Gamma22,
+            DisplayEotf::Bt1886,
+            DisplayEotf::SrgbPiecewise,
+        ] {
+            for v in [-1.0, -1e-7] {
+                assert!(
+                    eotf.decode(v).is_finite(),
+                    "{eotf:?}.decode({v}) not finite: {}",
+                    eotf.decode(v)
+                );
+            }
+        }
+        for eotf in [DisplayEotf::St2084, DisplayEotf::Hlg] {
+            for v in [-1.0, -1e-7, f32::NAN, f32::INFINITY, 1e30] {
+                assert!(
+                    eotf.decode(v).is_finite(),
+                    "{eotf:?}.decode({v}) not finite: {}",
+                    eotf.decode(v)
+                );
+            }
+        }
+        for enc in [
+            Aces2DisplayEncoding::REC2100_ST2084,
+            Aces2DisplayEncoding::REC2100_HLG,
+        ] {
+            let hdr_cfg = Aces2Config {
+                peak_luminance: 1000.0,
+                limiting_primaries: Chromaticities::REC2020,
+            };
+            let hdr = Aces2DisplayTransform::new(hdr_cfg, enc).unwrap();
+            for rgb in [
+                [f32::NAN, 0.5, 0.5],
+                [f32::INFINITY, 0.0, 0.0],
+                [-1.0e30, 1.0e30, 0.0],
+                [f32::MAX, f32::MIN, 0.0],
+            ] {
+                let back = hdr.inverse(rgb);
+                assert!(
+                    back.iter().all(|c| c.is_finite()),
+                    "{enc:?} inverse({rgb:?}) -> {back:?}"
+                );
+            }
+        }
     }
 }

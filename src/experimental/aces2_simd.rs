@@ -179,12 +179,12 @@ pub(super) fn aces2_forward_tier(token: Token, strip: &mut [[f32; 3]], ot: &Aces
             f32x8::load_t(token, &ba),
         ];
 
-        // -- clamp_AP0_to_AP1 (NaN → 0 via max-then-min) ---------------------
+        // -- clamp_AP0_to_AP1 (NaN → 0 across x86, NEON, and WASM128) --------
         let ap1 = mul_vm(aces, &ot.ap0_to_ap1);
         let ap1 = [
-            ap1[0].max(zero).min(fwd_limit),
-            ap1[1].max(zero).min(fwd_limit),
-            ap1[2].max(zero).min(fwd_limit),
+            f32x8::blend(ap1[0].simd_gt(zero), ap1[0], zero).min(fwd_limit),
+            f32x8::blend(ap1[1].simd_gt(zero), ap1[1], zero).min(fwd_limit),
+            f32x8::blend(ap1[2].simd_gt(zero), ap1[2], zero).min(fwd_limit),
         ];
         let ap0 = mul_vm(ap1, &ot.ap1_to_ap0);
 
@@ -355,7 +355,7 @@ pub(super) fn aces2_forward_tier(token: Token, strip: &mut [[f32; 3]], ot: &Aces
         let boundary_ok = gamut_boundary_m.simd_gt(zero);
         let j_c = f32x8::blend(boundary_ok, j_gc, j_ts);
         let m_c = f32x8::blend(boundary_ok, remapped_m, zero);
-        let skip = or_mask(m_tc.simd_le(zero), j_ts.simd_gt(limit_j_max));
+        let skip = or_mask(m_tc.simd_le(zero), j_ts.simd_ge(limit_j_max));
         let j_c = f32x8::blend(skip, j_ts, j_c);
         let m_c = f32x8::blend(skip, zero, m_c);
         let black = j_ts.simd_le(zero);

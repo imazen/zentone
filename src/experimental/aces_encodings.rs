@@ -28,7 +28,7 @@ use libm::{exp2f, log2f, powf};
 /// Largest finite half-float, the ceiling of both log encodings.
 const HALF_MAX: f32 = 65504.0;
 /// `log2(65504)`.
-const LOG2_HALF_MAX: f32 = 15.999_129_6;
+const LOG2_HALF_MAX: f32 = 15.999_295_2;
 
 // -- ACES2065-1 <-> ACEScg ----------------------------------------------------
 
@@ -162,6 +162,9 @@ pub fn acescct_encode(lin: f32) -> f32 {
 #[must_use]
 #[inline]
 pub fn acescct_decode(cct: f32) -> f32 {
+    if cct.is_nan() {
+        return cct;
+    }
     if cct <= ACESCCT_CUT_LOG {
         (cct - ACESCCT_B) / ACESCCT_A
     } else if cct < (LOG2_HALF_MAX + 9.72) / 17.52 {
@@ -194,6 +197,9 @@ pub fn acescc_encode(lin: f32) -> f32 {
 #[inline]
 pub fn acescc_decode(cc: f32) -> f32 {
     const TWO_POW_M16: f32 = 1.525_878_906_25e-5;
+    if cc.is_nan() {
+        return cc;
+    }
     if cc < (9.72 - 15.0) / 17.52 {
         (exp2f(cc * 17.52 - 9.72) - TWO_POW_M16) * 2.0
     } else if cc < (LOG2_HALF_MAX + 9.72) / 17.52 {
@@ -246,14 +252,14 @@ impl AscCdl {
     };
 
     /// True when every parameter is finite and the CDL is invertible
-    /// (`slope` and `power` non-zero, `saturation` non-zero).
+    /// (`slope`, `power`, and `saturation` strictly positive per ASC CDL v1.2).
     #[must_use]
     pub fn is_invertible(&self) -> bool {
-        self.slope.iter().all(|s| s.is_finite() && *s != 0.0)
+        self.slope.iter().all(|s| s.is_finite() && *s > 0.0)
             && self.offset.iter().all(|o| o.is_finite())
-            && self.power.iter().all(|p| p.is_finite() && *p != 0.0)
+            && self.power.iter().all(|p| p.is_finite() && *p > 0.0)
             && self.saturation.is_finite()
-            && self.saturation != 0.0
+            && self.saturation > 0.0
     }
 
     #[inline]
@@ -414,13 +420,22 @@ impl ReferenceGamutCompression {
         let s = (lim - thr) / powf(powf((1.0 - thr) / (lim - thr), -pwr) - 1.0, 1.0 / pwr);
         let nd = (dist - thr) / s;
         if !invert {
-            let p = powf(nd, pwr);
-            thr + s * nd / powf(1.0 + p, 1.0 / pwr)
+            if nd > 1.0 {
+                // Algebraically identical to `nd / (1 + nd^p)^(1/p)` without
+                // overflowing `nd^p` to +inf on huge distances.
+                thr + s / powf(1.0 + powf(nd, -pwr), 1.0 / pwr)
+            } else {
+                let p = powf(nd, pwr);
+                thr + s * nd / powf(1.0 + p, 1.0 / pwr)
+            }
         } else {
-            if dist > thr + s {
+            if dist >= thr + s {
                 return dist;
             }
             let p = powf(nd, pwr);
+            if p >= 1.0 {
+                return dist;
+            }
             thr + s * powf(-(p / (p - 1.0)), 1.0 / pwr)
         }
     }
@@ -851,5 +866,46 @@ mod tests {
             }
             .is_invertible()
         );
+        assert!(
+            !AscCdl {
+                power: [-0.5, 1.0, 1.0],
+                ..warm
+            }
+            .is_invertible()
+        );
+        assert!(
+            !AscCdl {
+                saturation: -1.0,
+                ..warm
+            }
+            .is_invertible()
+        );
+    }
+
+    #[test]
+    fn issue41_log_half_max_nan_and_rgc_poles() {
+        // LOG2_HALF_MAX exactness: 65500.0 must round-trip without prematurely clamping to 65504.
+        let rt = acescct_decode(acescct_encode(65500.0));
+        assert!(
+            (rt - 65500.0).abs() < 2.0,
+            "65500.0 prematurely clamped: {rt}"
+        );
+        assert!(acescct_decode(f32::NAN).is_nan());
+        assert!(acescc_decode(f32::NAN).is_nan());
+
+        // RGC forward overflow and inverse poles must stay finite.
+        let rgc = ReferenceGamutCompression::ACES_1_3;
+        let fwd_extreme = rgc.apply([1e-38, -1.0, -0.5]);
+        assert!(
+            fwd_extreme.iter().all(|v| v.is_finite()),
+            "RGC forward NaN: {fwd_extreme:?}"
+        );
+        for pole in [[-0.14230192, 1.0, 1.0], [1.0, 1.0, -0.026821494]] {
+            let inv = rgc.inverse(pole);
+            assert!(
+                inv.iter().all(|v| v.is_finite()),
+                "RGC inverse pole {pole:?} -> {inv:?}"
+            );
+        }
     }
 }

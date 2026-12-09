@@ -99,7 +99,7 @@ impl Default for CellStats {
 impl CellStats {
     #[inline]
     fn add(&mut self, lum: f32) {
-        if lum > 1e-6 {
+        if lum.is_finite() && lum > 1e-6 {
             self.sum_log_lum += lnf(lum) as f64;
             self.count += 1;
             self.max_lum = self.max_lum.max(lum);
@@ -355,6 +355,15 @@ impl StreamingTonemapper {
         if config.lookahead_rows == 0 {
             return Err(Error::InvalidConfig("lookahead_rows must be >= 1"));
         }
+        if !config.contrast.is_finite() || config.contrast <= 0.0 {
+            return Err(Error::InvalidConfig("contrast must be finite and > 0"));
+        }
+        if !config.target_key.is_finite() || config.target_key <= 0.0 {
+            return Err(Error::InvalidConfig("target_key must be finite and > 0"));
+        }
+        if !config.locality.is_finite() || !(0.0..=1.0).contains(&config.locality) {
+            return Err(Error::InvalidConfig("locality must be finite in 0..=1"));
+        }
         // Size arithmetic is checked so a hostile or absurd `width` /
         // `height` / `lookahead_rows` surfaces as a typed error instead of a
         // debug-assert panic or a silently wrapped allocation size (which on
@@ -444,6 +453,9 @@ impl StreamingTonemapper {
     /// [`pull_row`]: Self::pull_row
     /// [`rows_ready`]: Self::rows_ready
     pub fn finish(&mut self) {
+        if self.input_complete {
+            return;
+        }
         self.input_complete = true;
         let last_cell_y = (self.height.saturating_sub(1)) / self.config.cell_size;
         for y in 0..=last_cell_y {
@@ -535,12 +547,18 @@ impl StreamingTonemapper {
 
     fn tonemap_pixel(&self, rgb: [f32; 3], local: &LocalParams) -> [f32; 3] {
         let lum = luminance_bt709(rgb[0], rgb[1], rgb[2]);
-        if lum <= 0.0 {
-            return [self.config.shadow_lift; 3];
+        if !(lum > 0.0) {
+            return [self.config.shadow_lift.clamp(0.0, 1.0); 3];
+        }
+        if !lum.is_finite() {
+            return [1.0, 1.0, 1.0];
         }
 
         let key_scale = self.config.target_key / local.key.max(0.001);
         let adapted = lum * key_scale;
+        if !adapted.is_finite() {
+            return [1.0, 1.0, 1.0];
+        }
         let white_adapted = local.white * key_scale;
         let mapped = self.sigmoid_tonemap(adapted, white_adapted);
         let ratio = mapped / adapted;
@@ -869,5 +887,45 @@ mod tests {
         let (done, total) = tm.progress();
         assert_eq!(done, h);
         assert_eq!(total, h);
+    }
+
+    #[test]
+    fn issue42_overflow_pixel_does_not_poison_and_finish_is_idempotent() {
+        let bad_cfg = StreamingTonemapConfig {
+            contrast: -1.0,
+            ..StreamingTonemapConfig::default()
+        };
+        assert!(StreamingTonemapper::new(16, 16, 3, bad_cfg).is_err());
+
+        let w = 16_u32;
+        let h = 16_u32;
+        let mut tm = StreamingTonemapper::new(w, h, 3, StreamingTonemapConfig::default()).unwrap();
+        let mut hostile_row = alloc::vec![0.5_f32; tm.row_stride()];
+        hostile_row[0] = 2.0e38;
+        hostile_row[1] = 2.0e38;
+        hostile_row[2] = 2.0e38;
+        let normal_row = alloc::vec![0.5_f32; tm.row_stride()];
+        let mut out = alloc::vec![0.0_f32; tm.row_stride()];
+
+        tm.push_row(&hostile_row).unwrap();
+        for _ in 1..h {
+            tm.push_row(&normal_row).unwrap();
+            while tm.pull_row(&mut out).unwrap().is_some() {}
+        }
+        tm.finish();
+        let params_after_first_finish = tm.grid.params[0].key;
+        tm.finish(); // Second finish() must be a no-op.
+        assert_eq!(tm.grid.params[0].key, params_after_first_finish);
+
+        let mut last_row = alloc::vec![0.0_f32; tm.row_stride()];
+        while tm.pull_row(&mut last_row).unwrap().is_some() {
+            assert!(last_row.iter().all(|v| v.is_finite()));
+        }
+        // Subsequent normal rows must not be crushed to shadow_lift (0.02).
+        assert!(
+            last_row[0] > 0.1,
+            "normal row poisoned by overflow pixel: {}",
+            last_row[0]
+        );
     }
 }
