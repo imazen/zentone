@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zentone.txt 186 lines (supported surface) | zentone.features.txt 214 added (features: avx512,experimental,std) | zentone.internal.txt 28 lines (28 hidden + 0 excluded-feature)
+# files: zentone.txt 190 lines (supported surface) | zentone.features.txt 214 added (features: avx512,experimental,std) | zentone.internal.txt 28 lines (28 hidden + 0 excluded-feature)
 # arch-unique surface: (none — portable on every target)
 
 ## summary
@@ -15,7 +15,7 @@
 #   pub types (struct/enum/trait/alias)        24
 #   pub consts/statics                         59
 #   free functions                              6
-#   inherent methods                           41
+#   inherent methods                           45
 #   struct fields                              10
 #   enum variants                              20
 #   re-exports                                  3
@@ -24,11 +24,11 @@
 #   auto-trait exceptions                       2
 #
 # per-module pub lines:
-#   (root)                          131
+#   (root)                          132
 #   curves                           16
-#   gainmap                          19
+#   gainmap                          22
 
-## items (163 lines)
+## items (167 lines)
 
 pub mod zentone
 pub use DiffuseWhite
@@ -56,11 +56,14 @@ pub struct gainmap::LumaGainMapSplitter<T: gainmap::LumaToneMap>
 pub fn gainmap::LumaGainMapSplitter<T>::apply_row(&self, &[f32], &[f32], &mut [f32], u8)
 pub fn gainmap::LumaGainMapSplitter<T>::apply_row_weighted(&self, &[f32], &[f32], &mut [f32], u8, f32)
 pub fn gainmap::LumaGainMapSplitter<T>::apply_strip_weighted(&self, &[[f32; 3]], &[f32], &mut [[f32; 3]], f32)
+pub fn gainmap::LumaGainMapSplitter<T>::apply_view(&self, &zenpixels::pixel::view::PixelView<'_>, &zenpixels::plane::PlaneView<'_>, &mut zenpixels::pixel::view::PixelViewMut<'_>) -> core::result::Result<(), whereat::at::At<zenpixels_convert::error::ConvertError>>
+pub fn gainmap::LumaGainMapSplitter<T>::apply_view_weighted(&self, &zenpixels::pixel::view::PixelView<'_>, &zenpixels::plane::PlaneView<'_>, &mut zenpixels::pixel::view::PixelViewMut<'_>, f32) -> core::result::Result<(), whereat::at::At<zenpixels_convert::error::ConvertError>>
 pub fn gainmap::LumaGainMapSplitter<T>::config(&self) -> &gainmap::SplitConfig
 pub fn gainmap::LumaGainMapSplitter<T>::curve(&self) -> &T
 pub fn gainmap::LumaGainMapSplitter<T>::new(T, gainmap::SplitConfig) -> Self
 pub fn gainmap::LumaGainMapSplitter<T>::split_row(&self, &[f32], &mut [f32], &mut [f32], u8, &mut gainmap::SplitStats)
 pub fn gainmap::LumaGainMapSplitter<T>::split_strip(&self, &[[f32; 3]], &mut [[f32; 3]], &mut [f32], &mut gainmap::SplitStats)
+pub fn gainmap::LumaGainMapSplitter<T>::split_view(&self, &zenpixels::pixel::view::PixelView<'_>, &mut zenpixels::pixel::view::PixelViewMut<'_>, &mut zenpixels::plane::PlaneViewMut<'_>, &mut gainmap::SplitStats) -> core::result::Result<(), whereat::at::At<zenpixels_convert::error::ConvertError>>
 #[non_exhaustive] pub struct gainmap::SplitConfig
 pub const fn gainmap::SplitConfig::alternate_offset(&self) -> f32
 pub const fn gainmap::SplitConfig::base_offset(&self) -> f32
@@ -192,6 +195,7 @@ pub fn ToneMap::map_rgb(&self, [f32; 3]) -> [f32; 3]
 pub fn ToneMap::map_rgba_strip(&self, &mut [[f32; 4]])
 pub fn ToneMap::map_row(&self, &mut [f32], u8)
 pub fn ToneMap::map_strip(&self, &mut [[f32; 3]])
+pub fn ToneMap::map_view_mut(&self, &mut zenpixels::pixel::view::PixelViewMut<'_>) -> core::result::Result<(), whereat::at::At<zenpixels_convert::error::ConvertError>>
 pub type Bt2390 = Bt2408
 
 ## trait impls (20 types)
