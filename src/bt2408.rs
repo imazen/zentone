@@ -392,20 +392,24 @@ impl ToneMap for Bt2408Tonemapper {
     fn map_strip_simd(&self, strip: &mut [[f32; 3]]) {
         let params = self.simd_params();
         match self.space {
-            EetfSpace::Yrgb => archmage::incant!(
-                crate::simd::curves::bt2408_yrgb_tier(strip, &params),
-                [v3, neon, wasm128, scalar]
-            ),
-            EetfSpace::MaxRgb => archmage::incant!(
-                crate::simd::curves::bt2408_maxrgb_tier(strip, &params),
-                [v3, neon, wasm128, scalar]
-            ),
+            EetfSpace::Yrgb => crate::simd::curves::bt2408_yrgb_strip(strip, &params),
+            EetfSpace::MaxRgb => crate::simd::curves::bt2408_maxrgb_strip(strip, &params),
             EetfSpace::Ictcp => {
                 for px in strip.iter_mut() {
                     *px = self.map_rgb_ictcp(*px);
                 }
             }
         }
+    }
+
+    #[inline]
+    fn input_peak_nits(&self) -> Option<f32> {
+        Some(self.content_max_nits)
+    }
+
+    #[inline]
+    fn expects_bt709_primaries(&self) -> bool {
+        self.space == EetfSpace::Yrgb && self.luma == crate::LUMA_BT709
     }
 }
 

@@ -375,6 +375,16 @@ impl ToneMap for CompiledFilmicSpline {
             [v3, neon, wasm128, scalar]
         );
     }
+
+    #[inline]
+    fn input_peak_nits(&self) -> Option<f32> {
+        Some(203.0)
+    }
+
+    #[inline]
+    fn expects_bt709_primaries(&self) -> bool {
+        self.luma == LUMA_BT709
+    }
 }
 
 #[cfg(test)]

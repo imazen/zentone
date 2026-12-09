@@ -136,6 +136,18 @@ impl Bt2446C {
         }
     }
 
+    /// Configured HDR peak luminance in nits (`1.0` in input coordinates).
+    #[inline]
+    pub fn hdr_peak_nits(&self) -> f32 {
+        self.hdr_peak_nits
+    }
+
+    /// Configured SDR target peak luminance in nits (`1.0` in output coordinates).
+    #[inline]
+    pub fn sdr_peak_nits(&self) -> f32 {
+        self.sdr_peak_nits
+    }
+
     /// Apply the crosstalk matrix (pre-desaturation).
     #[inline]
     fn crosstalk(&self, rgb: [f32; 3]) -> [f32; 3] {
@@ -279,6 +291,11 @@ impl ToneMap for Bt2446C {
             ),
             [v3, neon, wasm128, scalar]
         );
+    }
+
+    #[inline]
+    fn input_peak_nits(&self) -> Option<f32> {
+        Some(self.hdr_peak_nits)
     }
 }
 

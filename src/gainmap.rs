@@ -77,6 +77,26 @@ use linear_srgb::default::{linear_to_pq, pq_to_linear};
 pub trait LumaToneMap {
     /// Map a single linear-light luminance sample.
     fn map_luma(&self, y_hdr: f32) -> f32;
+
+    /// Linear HDR-to-SDR peak headroom (`hdr_peak_nits / sdr_peak_nits`) for
+    /// curves whose input `1.0` equals `hdr_peak_nits` rather than SDR diffuse
+    /// white.
+    ///
+    /// ISO 21496-1 / Adobe Gain Map / Ultra HDR anchors both the base (SDR) and
+    /// alternate (HDR) images on a **shared SDR white** (`1.0` = SDR diffuse
+    /// white), so HDR highlights carry positive `log2` gains in `[0,
+    /// log2(hdr_peak / sdr_peak)]`. Peak-normalized ITU curves
+    /// ([`Bt2446B`], [`Bt2446C`], [`Bt2408Yrgb`]) override this method so
+    /// [`LumaGainMapSplitter`] rescales HDR samples into SDR-white-anchored
+    /// units before computing gain and divides back on decode.
+    ///
+    /// Scene-referred curves whose input `1.0` is already SDR white
+    /// ([`HableFilmic`], [`ExtendedReinhardLuma`], [`CompiledFilmicSpline`],
+    /// [`LumaFn`]) inherit the default `1.0`.
+    #[inline]
+    fn hdr_headroom_linear(&self) -> f32 {
+        1.0
+    }
 }
 
 /// Adapt a closure as a [`LumaToneMap`]. Caller is responsible for
@@ -96,12 +116,22 @@ impl<T: LumaToneMap + ?Sized> LumaToneMap for &T {
     fn map_luma(&self, y: f32) -> f32 {
         (**self).map_luma(y)
     }
+
+    #[inline]
+    fn hdr_headroom_linear(&self) -> f32 {
+        (**self).hdr_headroom_linear()
+    }
 }
 
 impl<T: LumaToneMap + ?Sized> LumaToneMap for alloc::boxed::Box<T> {
     #[inline]
     fn map_luma(&self, y: f32) -> f32 {
         (**self).map_luma(y)
+    }
+
+    #[inline]
+    fn hdr_headroom_linear(&self) -> f32 {
+        (**self).hdr_headroom_linear()
     }
 }
 
@@ -114,9 +144,10 @@ impl<T: LumaToneMap + ?Sized> LumaToneMap for alloc::boxed::Box<T> {
 pub struct Bt2408Yrgb(Bt2408Tonemapper);
 
 impl Bt2408Yrgb {
-    /// Construct from `content_max_nits` and `display_max_nits`. Always uses `Yrgb`.
+    /// Construct from `content_max_nits` and `display_max_nits`. Always uses
+    /// `Yrgb` with BT.2020 luminance weights.
     pub fn new(content_max_nits: f32, display_max_nits: f32) -> Self {
-        // Bt2408Tonemapper::new defaults to Yrgb.
+        // Bt2408Tonemapper::new defaults to Yrgb + LUMA_BT2020.
         Self(Bt2408Tonemapper::new(content_max_nits, display_max_nits))
     }
 
@@ -137,6 +168,17 @@ impl LumaToneMap for Bt2408Yrgb {
         // Yrgb mode: scalar = luma·rgb; for grayscale [y,y,y] this is y.
         self.0.map_rgb([y, y, y])[0]
     }
+
+    #[inline]
+    fn hdr_headroom_linear(&self) -> f32 {
+        let h = self.0.content_max_nits();
+        let d = self.0.display_max_nits();
+        if h.is_finite() && d.is_finite() && h > 0.0 && d > 0.0 {
+            (h / d).max(1.0)
+        } else {
+            1.0
+        }
+    }
 }
 
 impl LumaToneMap for Bt2446C {
@@ -144,12 +186,34 @@ impl LumaToneMap for Bt2446C {
     fn map_luma(&self, y: f32) -> f32 {
         self.map_rgb([y, y, y])[0]
     }
+
+    #[inline]
+    fn hdr_headroom_linear(&self) -> f32 {
+        let h = self.hdr_peak_nits();
+        let d = self.sdr_peak_nits();
+        if h.is_finite() && d.is_finite() && h > 0.0 && d > 0.0 {
+            (h / d).max(1.0)
+        } else {
+            1.0
+        }
+    }
 }
 
 impl LumaToneMap for Bt2446B {
     #[inline]
     fn map_luma(&self, y: f32) -> f32 {
         self.map_rgb([y, y, y])[0]
+    }
+
+    #[inline]
+    fn hdr_headroom_linear(&self) -> f32 {
+        let h = self.hdr_peak_nits();
+        let d = self.sdr_peak_nits();
+        if h.is_finite() && d.is_finite() && h > d && d > 0.0 {
+            h / d
+        } else {
+            1.0
+        }
     }
 }
 
@@ -268,10 +332,14 @@ pub struct SplitConfig {
     /// ```text
     /// R' = (1 − 2α)·R + α·G + α·B
     /// ```
-    /// This pulls saturated primaries toward gray, reducing the chance
-    /// that the SDR rescale pushes a channel above 1.0 (out-of-gamut).
-    /// The inverse matrix is applied after the gain is computed, so the
-    /// desaturation is transparent to the round-trip.
+    /// This pulls saturated primaries toward gray in the SDR base, reducing
+    /// the chance that the SDR rescale pushes a channel above `1.0`
+    /// (out-of-gamut). [`LumaGainMapSplitter::apply_row`] and
+    /// [`LumaGainMapSplitter::apply_row_weighted`] apply the inverse crosstalk
+    /// matrix when reconstructing HDR, so round-trips through the splitter
+    /// recover the original saturation on unclipped pixels. Note that an
+    /// external ISO 21496-1 decoder that does not apply inverse crosstalk will
+    /// render the slightly desaturated highlights directly.
     ///
     /// `0.0` = disabled (default). `0.10` is a conservative starting
     /// point; BT.2446-C uses up to `0.33` (but `0.33` is degenerate —
@@ -376,15 +444,37 @@ impl<T: LumaToneMap> LumaGainMapSplitter<T> {
         }
     }
 
-    /// Decode one row: SDR + log2 gain → HDR.
+    /// Decode one row: SDR + log2 gain → HDR at full gain (`weight = 1.0`).
     ///
     /// Inverse of [`Self::split_row`] (modulo SDR clipping recorded in
     /// [`SplitStats::clipped_sdr_pixels`] and any external u8 quantization
     /// of the gain map).
     pub fn apply_row(&self, sdr: &[f32], gain: &[f32], hdr_out: &mut [f32], channels: u8) {
+        self.apply_row_weighted(sdr, gain, hdr_out, channels, 1.0);
+    }
+
+    /// Decode one row with an ISO 21496-1 display headroom `weight` in
+    /// `[-1.0, 1.0]` (`0.0` = SDR base rendition, `1.0` = full HDR alternate
+    /// rendition, intermediate values smoothly adapt to partial-HDR displays):
+    ///
+    /// ```text
+    /// HDR_iso = (SDR + base_offset) · 2^(weight · g) − alternate_offset
+    /// ```
+    ///
+    /// Output is rescaled back into the curve's HDR input domain (dividing by
+    /// [`LumaToneMap::hdr_headroom_linear`]), and inverse crosstalk is applied
+    /// when [`SplitConfig::pre_desaturate`] is non-zero.
+    pub fn apply_row_weighted(
+        &self,
+        sdr: &[f32],
+        gain: &[f32],
+        hdr_out: &mut [f32],
+        channels: u8,
+        weight: f32,
+    ) {
         match channels {
-            3 => self.apply_cn::<3>(sdr, gain, hdr_out),
-            4 => self.apply_cn::<4>(sdr, gain, hdr_out),
+            3 => self.apply_cn::<3>(sdr, gain, hdr_out, weight),
+            4 => self.apply_cn::<4>(sdr, gain, hdr_out, weight),
             _ => panic!("channels must be 3 or 4, got {channels}"),
         }
     }
@@ -405,6 +495,11 @@ impl<T: LumaToneMap> LumaGainMapSplitter<T> {
         let (lo, hi) = (self.cfg.min_log2, self.cfg.max_log2);
         let alpha = self.cfg.pre_desaturate;
         let has_ct = alpha > 0.0;
+        // Convert peak-normalized HDR curves (where 1.0 = hdr_peak_nits) into
+        // ISO 21496-1's shared SDR-white coordinate system (1.0 = sdr_peak_nits)
+        // so emitted log2 gains are positive across HDR highlights instead of
+        // negative.
+        let boost = self.curve.hdr_headroom_linear().max(1e-6);
 
         for ((h, s), gp) in hdr
             .chunks_exact(CN)
@@ -417,7 +512,9 @@ impl<T: LumaToneMap> LumaGainMapSplitter<T> {
 
             // Optional pre-desaturation (crosstalk matrix).
             // Blends each channel toward the pixel mean to keep the
-            // chromaticity-preserving rescale in-gamut.
+            // chromaticity-preserving SDR base inside [0, 1]. Inverse crosstalk
+            // is applied in `apply_cn` on decode so the desaturation actually
+            // prevents SDR clipping instead of cancelling before the clamp.
             let (cr, cg, cb) = if has_ct {
                 let d = 1.0 - 2.0 * alpha;
                 (
@@ -429,11 +526,17 @@ impl<T: LumaToneMap> LumaGainMapSplitter<T> {
                 (r, gc, bl)
             };
 
-            let y_hdr = wr * cr + wg * cg + wb * cb;
-            let y_sdr = self.curve.map_luma(y_hdr).clamp(0.0, 1.0);
+            let y_curve = wr * cr + wg * cg + wb * cb;
+            let y_sdr = self.curve.map_luma(y_curve).clamp(0.0, 1.0);
+
+            // Anchor HDR and SDR to the same SDR white per ISO 21496-1.
+            let cr_iso = cr * boost;
+            let cg_iso = cg * boost;
+            let cb_iso = cb * boost;
+            let y_hdr_iso = y_curve * boost;
 
             // Choose gain from the luma ratio. Guard 0/0 when both offsets are 0.
-            let num = y_hdr + a;
+            let num = y_hdr_iso + a;
             let den = y_sdr + b;
             let raw_log2 = if num <= 0.0 && den <= 0.0 {
                 0.0
@@ -449,24 +552,12 @@ impl<T: LumaToneMap> LumaGainMapSplitter<T> {
             let g_log2 = raw_log2.clamp(lo, hi);
             let m = exp2f(g_log2);
 
-            // Per-channel SDR from the (possibly desaturated) HDR channels.
-            //   HDR_i = (SDR_i + b) · 2^g − a   ⇒   SDR_i = (HDR_i + a) / 2^g − b
-            let d0 = (cr + a) / m - b;
-            let d1 = (cg + a) / m - b;
-            let d2 = (cb + a) / m - b;
-
-            // Inverse crosstalk to recover original chromaticity (guard α = 1/3 pole).
-            let (s0, s1, s2) = if has_ct && (1.0 - 3.0 * alpha).abs() >= 1e-6 {
-                let inv_a = -alpha / (1.0 - 3.0 * alpha);
-                let id = 1.0 - 2.0 * inv_a;
-                (
-                    id * d0 + inv_a * d1 + inv_a * d2,
-                    inv_a * d0 + id * d1 + inv_a * d2,
-                    inv_a * d0 + inv_a * d1 + id * d2,
-                )
-            } else {
-                (d0, d1, d2)
-            };
+            // Per-channel SDR from the (possibly desaturated) SDR-white-anchored
+            // HDR channels:
+            //   HDR_iso = (SDR + b) · 2^g − a   ⇒   SDR = (HDR_iso + a) / 2^g − b
+            let s0 = (cr_iso + a) / m - b;
+            let s1 = (cg_iso + a) / m - b;
+            let s2 = (cb_iso + a) / m - b;
 
             // Clip detection uses a small tolerance so float roundoff in the
             // log2/exp2 round of `m` doesn't get flagged as a real out-of-gamut
@@ -492,21 +583,47 @@ impl<T: LumaToneMap> LumaGainMapSplitter<T> {
     }
 
     #[inline]
-    fn apply_cn<const CN: usize>(&self, sdr: &[f32], gain: &[f32], hdr: &mut [f32]) {
+    fn apply_cn<const CN: usize>(&self, sdr: &[f32], gain: &[f32], hdr: &mut [f32], weight: f32) {
         debug_assert!(CN == 3 || CN == 4);
         assert_eq!(sdr.len(), hdr.len());
         assert_eq!(sdr.len() / CN, gain.len());
         let (b, a) = (self.cfg.base_offset, self.cfg.alternate_offset);
+        let w = if weight.is_finite() {
+            weight.clamp(-1.0, 1.0)
+        } else {
+            1.0
+        };
+        let alpha = self.cfg.pre_desaturate;
+        let has_inv_ct = alpha > 0.0 && (1.0 - 3.0 * alpha).abs() >= 1e-6;
+        let inv_a = if has_inv_ct {
+            -alpha / (1.0 - 3.0 * alpha)
+        } else {
+            0.0
+        };
+        let id = 1.0 - 2.0 * inv_a;
+        let inv_boost = 1.0 / self.curve.hdr_headroom_linear().max(1e-6);
 
         for ((s, &g), h) in sdr
             .chunks_exact(CN)
             .zip(gain.iter())
             .zip(hdr.chunks_exact_mut(CN))
         {
-            let m = exp2f(g);
-            h[0] = ((s[0] + b) * m - a).max(0.0);
-            h[1] = ((s[1] + b) * m - a).max(0.0);
-            h[2] = ((s[2] + b) * m - a).max(0.0);
+            let m = exp2f(g * w);
+            let d0 = (s[0] + b) * m - a;
+            let d1 = (s[1] + b) * m - a;
+            let d2 = (s[2] + b) * m - a;
+            let (r_iso, g_iso, b_iso) = if has_inv_ct {
+                (
+                    id * d0 + inv_a * d1 + inv_a * d2,
+                    inv_a * d0 + id * d1 + inv_a * d2,
+                    inv_a * d0 + inv_a * d1 + id * d2,
+                )
+            } else {
+                (d0, d1, d2)
+            };
+            h[0] = (r_iso * inv_boost).max(0.0);
+            h[1] = (g_iso * inv_boost).max(0.0);
+            h[2] = (b_iso * inv_boost).max(0.0);
             if CN == 4 {
                 h[3] = s[3];
             }
@@ -1287,6 +1404,108 @@ mod tests {
                 "grayscale drift with desaturation: {a} vs {b}"
             );
         }
+    }
+
+    /// zentone#34: peak-normalized ITU curves must emit positive ISO 21496-1
+    /// log2 gains anchored to SDR white rather than negative gains caused by
+    /// dividing peak-normalized HDR (`1.0 = 1000 nits`) by SDR (`1.0 = 100 nits`).
+    #[test]
+    fn bt2446c_emits_positive_iso21496_gains() {
+        let split = LumaGainMapSplitter::new(Bt2446C::new(1000.0, 100.0), SplitConfig::default());
+        // 50 nits (0.05), 203 nits (0.203), 1000 nits (1.0)
+        let hdr = vec![0.05, 0.05, 0.05, 0.203, 0.203, 0.203, 1.0, 1.0, 1.0];
+        let mut sdr = vec![0.0; hdr.len()];
+        let mut gain = vec![0.0; 3];
+        let mut stats = SplitStats::default();
+        split.split_row(&hdr, &mut sdr, &mut gain, 3, &mut stats);
+
+        assert!(
+            gain[0] > 0.1 && gain[0] < 0.5,
+            "50 nits gain should be ~+0.25 stops, got {}",
+            gain[0]
+        );
+        assert!(
+            gain[1] > 1.0 && gain[1] < 1.3,
+            "203 nits gain should be ~+1.15 stops, got {}",
+            gain[1]
+        );
+        assert!(
+            (gain[2] - 3.30).abs() < 0.05,
+            "1000 nits gain should be ~+3.30 stops, got {}",
+            gain[2]
+        );
+    }
+
+    /// zentone#34: `pre_desaturate` must actually prevent SDR clipping on
+    /// saturated highlights (not cancel via immediate `C^-1` before clamping)
+    /// and still round-trip chromatic pixels through `apply_row`.
+    #[test]
+    fn pre_desaturation_prevents_clipping_and_round_trips_chromatic() {
+        let hdr = vec![0.05_f32, 0.25, 0.05]; // saturated mid-bright green
+        let no_desat = LumaGainMapSplitter::new(
+            Bt2446C::new(1000.0, 100.0),
+            SplitConfig {
+                pre_desaturate: 0.0,
+                ..Default::default()
+            },
+        );
+        let with_desat = LumaGainMapSplitter::new(
+            Bt2446C::new(1000.0, 100.0),
+            SplitConfig {
+                pre_desaturate: 0.20,
+                ..Default::default()
+            },
+        );
+        let mut sdr_a = [0.0; 3];
+        let mut gain_a = [0.0; 1];
+        let mut stats_a = SplitStats::default();
+        no_desat.split_row(&hdr, &mut sdr_a, &mut gain_a, 3, &mut stats_a);
+
+        let mut sdr_b = [0.0; 3];
+        let mut gain_b = [0.0; 1];
+        let mut stats_b = SplitStats::default();
+        with_desat.split_row(&hdr, &mut sdr_b, &mut gain_b, 3, &mut stats_b);
+
+        assert_eq!(stats_a.clipped_sdr_pixels, 1, "without desat should clip");
+        assert_eq!(
+            stats_b.clipped_sdr_pixels, 0,
+            "with desat should avoid clip"
+        );
+
+        let mut rec = [0.0; 3];
+        with_desat.apply_row(&sdr_b, &gain_b, &mut rec, 3);
+        for c in 0..3 {
+            assert!(
+                (rec[c] - hdr[c]).abs() < 1e-4,
+                "chromatic pre_desaturate round-trip drift ch {c}: {} vs {}",
+                rec[c],
+                hdr[c]
+            );
+        }
+    }
+
+    /// zentone#34: `apply_row_weighted` interpolates monotonically with
+    /// display headroom weight `w ∈ [0, 1]`.
+    #[test]
+    fn apply_row_weighted_interpolates_headroom() {
+        let split = LumaGainMapSplitter::new(Bt2446C::new(1000.0, 100.0), SplitConfig::default());
+        let hdr = vec![1.0_f32, 1.0, 1.0];
+        let mut sdr = [0.0; 3];
+        let mut gain = [0.0; 1];
+        let mut stats = SplitStats::default();
+        split.split_row(&hdr, &mut sdr, &mut gain, 3, &mut stats);
+
+        let mut at_0 = [0.0; 3];
+        let mut at_half = [0.0; 3];
+        let mut at_1 = [0.0; 3];
+        split.apply_row_weighted(&sdr, &gain, &mut at_0, 3, 0.0);
+        split.apply_row_weighted(&sdr, &gain, &mut at_half, 3, 0.5);
+        split.apply_row_weighted(&sdr, &gain, &mut at_1, 3, 1.0);
+
+        // At w=0, 100-nit SDR white = 0.1 in 1000-nit coordinates.
+        assert!((at_0[0] - 0.1).abs() < 1e-4, "w=0 got {}", at_0[0]);
+        assert!(at_half[0] > at_0[0] && at_half[0] < at_1[0]);
+        assert!((at_1[0] - 1.0).abs() < 1e-4, "w=1 got {}", at_1[0]);
     }
 
     #[test]

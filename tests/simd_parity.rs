@@ -323,14 +323,22 @@ fn pq_to_linear_srgb_scalar_ref(
     out: &mut [[f32; 3]],
     tm: &dyn zentone::ToneMap,
 ) {
+    let scale = match tm.input_peak_nits() {
+        Some(peak) if peak.is_finite() && peak > 0.0 => 10_000.0 / peak,
+        _ => 1.0,
+    };
+    let bt709_first = tm.expects_bt709_primaries();
     for (src, dst) in pq_row.iter().zip(out.iter_mut()) {
         let linear_2020 = [
-            linear_srgb::default::pq_to_linear(src[0]),
-            linear_srgb::default::pq_to_linear(src[1]),
-            linear_srgb::default::pq_to_linear(src[2]),
+            linear_srgb::default::pq_to_linear(src[0]) * scale,
+            linear_srgb::default::pq_to_linear(src[1]) * scale,
+            linear_srgb::default::pq_to_linear(src[2]) * scale,
         ];
-        let tonemapped = tm.map_rgb(linear_2020);
-        let bt709 = apply_matrix(&BT2020_TO_BT709, tonemapped);
+        let bt709 = if bt709_first {
+            tm.map_rgb(apply_matrix(&BT2020_TO_BT709, linear_2020))
+        } else {
+            apply_matrix(&BT2020_TO_BT709, tm.map_rgb(linear_2020))
+        };
         let clipped = if is_out_of_gamut(bt709) {
             soft_clip(bt709)
         } else {
@@ -348,6 +356,15 @@ fn hlg_to_linear_srgb_scalar_ref(
     display_peak_nits: f32,
 ) {
     let gamma = hlg_system_gamma(display_peak_nits);
+    let scale = if display_peak_nits.is_finite() && display_peak_nits > 0.0 {
+        match tm.input_peak_nits() {
+            Some(peak) if peak.is_finite() && peak > 0.0 => display_peak_nits / peak,
+            _ => 1.0,
+        }
+    } else {
+        1.0
+    };
+    let bt709_first = tm.expects_bt709_primaries();
     for (src, dst) in hlg_row.iter().zip(out.iter_mut()) {
         let scene = [
             linear_srgb::default::hlg_to_linear(src[0]),
@@ -355,8 +372,12 @@ fn hlg_to_linear_srgb_scalar_ref(
             linear_srgb::default::hlg_to_linear(src[2]),
         ];
         let display = hlg_ootf(scene, gamma);
-        let tonemapped = tm.map_rgb(display);
-        let bt709 = apply_matrix(&BT2020_TO_BT709, tonemapped);
+        let scaled = [display[0] * scale, display[1] * scale, display[2] * scale];
+        let bt709 = if bt709_first {
+            tm.map_rgb(apply_matrix(&BT2020_TO_BT709, scaled))
+        } else {
+            apply_matrix(&BT2020_TO_BT709, tm.map_rgb(scaled))
+        };
         let clipped = if is_out_of_gamut(bt709) {
             soft_clip(bt709)
         } else {
@@ -368,14 +389,22 @@ fn hlg_to_linear_srgb_scalar_ref(
 
 /// Per-pixel scalar reference for the PQ → sRGB-encoded `u8` pipeline.
 fn pq_to_srgb8_scalar_ref(pq_row: &[[f32; 3]], out: &mut [[u8; 3]], tm: &dyn zentone::ToneMap) {
+    let scale = match tm.input_peak_nits() {
+        Some(peak) if peak.is_finite() && peak > 0.0 => 10_000.0 / peak,
+        _ => 1.0,
+    };
+    let bt709_first = tm.expects_bt709_primaries();
     for (src, dst) in pq_row.iter().zip(out.iter_mut()) {
         let linear_2020 = [
-            linear_srgb::default::pq_to_linear(src[0]),
-            linear_srgb::default::pq_to_linear(src[1]),
-            linear_srgb::default::pq_to_linear(src[2]),
+            linear_srgb::default::pq_to_linear(src[0]) * scale,
+            linear_srgb::default::pq_to_linear(src[1]) * scale,
+            linear_srgb::default::pq_to_linear(src[2]) * scale,
         ];
-        let tonemapped = tm.map_rgb(linear_2020);
-        let bt709 = apply_matrix(&BT2020_TO_BT709, tonemapped);
+        let bt709 = if bt709_first {
+            tm.map_rgb(apply_matrix(&BT2020_TO_BT709, linear_2020))
+        } else {
+            apply_matrix(&BT2020_TO_BT709, tm.map_rgb(linear_2020))
+        };
         let clipped = if is_out_of_gamut(bt709) {
             soft_clip(bt709)
         } else {
@@ -434,6 +463,8 @@ fn tonemap_pq_row_simd_matches_scalar() {
         Box::new(Bt2408Tonemapper::new(4000.0, 1000.0)),
         Box::new(ToneMapCurve::Reinhard),
         Box::new(ToneMapCurve::HableFilmic),
+        Box::new(ToneMapCurve::AcesAp1),
+        Box::new(ToneMapCurve::Agx(zentone::AgxLook::Default)),
     ];
     let lengths = [1usize, 7, 8, 16, 17, 64, 1024];
     let mut max_err: f32 = 0.0;
@@ -538,6 +569,8 @@ fn tonemap_pq_to_srgb8_row_simd_matches_scalar() {
         Box::new(Bt2408Tonemapper::new(4000.0, 1000.0)),
         Box::new(ToneMapCurve::Reinhard),
         Box::new(ToneMapCurve::HableFilmic),
+        Box::new(ToneMapCurve::AcesAp1),
+        Box::new(ToneMapCurve::Agx(zentone::AgxLook::Default)),
     ];
     let lengths = [1usize, 7, 8, 17, 64, 1024];
     let mut max_diff: i32 = 0;

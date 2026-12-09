@@ -61,6 +61,10 @@ pub struct Bt2446B {
     /// of logs so huge finite inputs (`f32::MAX`) never overflow `arg / ref`
     /// to `+Inf` (zentone#25/#26).
     ln_ref: f32,
+    /// Configured HDR peak luminance in nits (`1.0` in input coordinates).
+    hdr_peak_nits: f32,
+    /// Configured SDR target peak luminance in nits (`1.0` in output coordinates).
+    sdr_peak_nits: f32,
 }
 
 impl Bt2446B {
@@ -78,6 +82,16 @@ impl Bt2446B {
             || sdr_peak_nits <= 0.0
             || hdr_peak_nits <= sdr_peak_nits
         {
+            let valid_peak = if hdr_peak_nits.is_finite() && hdr_peak_nits > 0.0 {
+                hdr_peak_nits
+            } else {
+                100.0
+            };
+            let valid_sdr = if sdr_peak_nits.is_finite() && sdr_peak_nits > 0.0 {
+                sdr_peak_nits
+            } else {
+                valid_peak
+            };
             return Self {
                 breakpoint: 1.0,
                 gain: 1.0,
@@ -85,6 +99,8 @@ impl Bt2446B {
                 log_offset: 1.0,
                 log_shift: 0.0,
                 ln_ref: 0.0,
+                hdr_peak_nits: valid_peak,
+                sdr_peak_nits: valid_sdr,
             };
         }
 
@@ -121,7 +137,21 @@ impl Bt2446B {
             log_offset: sdr_bp as f32,
             log_shift: shift as f32,
             ln_ref: libm::log(ref_val) as f32,
+            hdr_peak_nits,
+            sdr_peak_nits,
         }
+    }
+
+    /// Configured HDR peak luminance in nits (`1.0` in input coordinates).
+    #[inline]
+    pub fn hdr_peak_nits(&self) -> f32 {
+        self.hdr_peak_nits
+    }
+
+    /// Configured SDR target peak luminance in nits (`1.0` in output coordinates).
+    #[inline]
+    pub fn sdr_peak_nits(&self) -> f32 {
+        self.sdr_peak_nits
     }
 }
 
@@ -194,6 +224,11 @@ impl ToneMap for Bt2446B {
             ),
             [v3, neon, wasm128, scalar]
         );
+    }
+
+    #[inline]
+    fn input_peak_nits(&self) -> Option<f32> {
+        Some(self.hdr_peak_nits)
     }
 }
 

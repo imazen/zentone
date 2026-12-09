@@ -836,6 +836,38 @@ impl ToneMap for ToneMapCurve {
     fn map_strip_simd(&self, strip: &mut [[f32; 3]]) {
         self.map_row(strip.as_flattened_mut(), 3);
     }
+
+    #[inline]
+    fn input_peak_nits(&self) -> Option<f32> {
+        match *self {
+            // `Bt2390 { source_peak, target_peak }` takes input in `[0, source_peak]`
+            // and outputs `[0, target_peak]`. When `source_peak > 1.0` (e.g. 4.0 for
+            // 4× SDR white), `1.0` is HDR Reference White (203 nits); when
+            // `source_peak <= 1.0`, inputs are already normalized to peak (leave PQ
+            // unscaled).
+            ToneMapCurve::Bt2390 { source_peak, .. } => {
+                if source_peak > 1.0 {
+                    Some(203.0)
+                } else {
+                    None
+                }
+            }
+            // All remaining `ToneMapCurve` variants are scene-referred with
+            // `1.0 = SDR diffuse white` (203 nits per ITU-R BT.2408).
+            _ => Some(203.0),
+        }
+    }
+
+    #[inline]
+    fn expects_bt709_primaries(&self) -> bool {
+        match *self {
+            ToneMapCurve::AcesAp1 | ToneMapCurve::Agx(_) => true,
+            ToneMapCurve::ExtendedReinhard { luma, .. }
+            | ToneMapCurve::ReinhardJodie { luma }
+            | ToneMapCurve::TunedReinhard { luma, .. } => luma == crate::LUMA_BT709,
+            _ => false,
+        }
+    }
 }
 
 #[cfg(test)]
