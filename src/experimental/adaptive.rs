@@ -816,4 +816,74 @@ mod tests {
         let out = pc.map_rgb([1.0, 1.0, 1.0]);
         assert!(out.iter().all(|v| v.is_finite()));
     }
+
+    /// zentone#17: synthetic round-trip HDR editing with a Lightroom/Apple-style
+    /// shoulder-only curve (identity below 0.5, smooth shoulder compression above).
+    #[test]
+    fn issue17_round_trip_shoulder_only_hdr_edit() {
+        let shoulder = |v: f32| -> f32 {
+            if v <= 0.5 {
+                v
+            } else {
+                let excess = v - 0.5;
+                0.5 + 0.5 * excess / (0.5 + excess)
+            }
+        };
+        let n = 1024_usize;
+        let mut hdr = Vec::with_capacity(n * 3);
+        let mut sdr = Vec::with_capacity(n * 3);
+        for i in 0..n {
+            let v = (i as f32 / (n - 1) as f32) * 4.0;
+            let s = shoulder(v);
+            hdr.extend_from_slice(&[v, v, v]);
+            sdr.extend_from_slice(&[s, s, s]);
+        }
+
+        let cfg = FitConfig {
+            compute_mae: true,
+            ..FitConfig::default()
+        };
+        let fitted = AdaptiveTonemapper::fit_luminance(&hdr, &sdr, 3, &cfg).unwrap();
+        let mae = fitted.stats().mae.expect("compute_mae enabled");
+        assert!(mae < 0.01, "shoulder-only fit MAE too large: {mae}");
+
+        // Edit a slice of pixels (brighten highlights + extrapolate above max_hdr)
+        // and verify unedited pixels reproduce original SDR while edited pixels
+        // remain monotonic and bounded in [0, 1].
+        let mut edited_hdr = hdr.clone();
+        for px in edited_hdr.chunks_exact_mut(3).skip(n / 2) {
+            for c in px.iter_mut() {
+                *c *= 1.5; // extends up to 6.0 (> fitted max_hdr = 4.0)
+            }
+        }
+        let mut new_sdr = edited_hdr.clone();
+        fitted.map_row(&mut new_sdr, 3);
+
+        // Unedited half reproduces original SDR tightly.
+        for (i, (orig, mapped)) in sdr[..(n / 2) * 3]
+            .iter()
+            .zip(new_sdr[..(n / 2) * 3].iter())
+            .enumerate()
+        {
+            assert!(
+                (orig - mapped).abs() < 0.02,
+                "unedited pixel drift at [{i}]: orig={orig} mapped={mapped}"
+            );
+        }
+        // Edited + extrapolated half is monotonic and bounded.
+        let mut prev = 0.0_f32;
+        for px in new_sdr[(n / 2) * 3..].chunks_exact(3) {
+            assert!(
+                (0.0..=1.0).contains(&px[0]),
+                "edited SDR out of [0,1]: {}",
+                px[0]
+            );
+            assert!(
+                px[0] >= prev - 1e-5,
+                "edited SDR non-monotonic: {} < {prev}",
+                px[0]
+            );
+            prev = px[0];
+        }
+    }
 }

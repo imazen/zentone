@@ -124,7 +124,7 @@ impl Bt2408Tonemapper {
 
     /// Create a new BT.2408 tonemapper with explicit luminance coefficients.
     ///
-    /// Pass [`LUMA_BT709`] or [`LUMA_BT2020`](crate::LUMA_BT2020) depending
+    /// Pass [`LUMA_BT709`](crate::LUMA_BT709) or [`LUMA_BT2020`](crate::LUMA_BT2020) depending
     /// on the source gamut.
     pub fn with_luma(content_max_nits: f32, display_max_nits: f32, luma: [f32; 3]) -> Self {
         // BT.2408 Annex 5 Step 1+2: precompute PQ-domain normalization.
