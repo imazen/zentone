@@ -47,41 +47,27 @@
 //!   single-pass streaming local tonemapper, DNG `ProfileToneCurve`, curve
 //!   detection, and [`experimental::Error`] / [`experimental::Result`].
 //!
-//! # Quick start
+//! # Common workflows
 //!
-//! Direct linear-light curve evaluation with typed [`Nits`]:
+//! ## 1. Whole-image HDR `PixelView` → SDR `PixelBuf` (recommended for images)
 //!
-//! ```
-//! use zentone::{Bt2408, EetfSpace, Nits, ToneMap};
-//!
-//! let curve = Bt2408::new(
-//!     Nits::new_positive_or_panic(1000.0),
-//!     Nits::new_positive_or_panic(203.0),
-//! )
-//! .with_space(EetfSpace::Ictcp);
-//! let sdr = curve.map_rgb([0.5, 0.5, 0.5]);
-//! assert!(sdr.iter().all(|&c| c.is_finite() && (0.0..=1.0).contains(&c)));
-//! ```
-//!
-//! Typed strip evaluation (zero-allocation, SIMD-accelerated):
-//!
-//! ```
-//! use zentone::{ToneMap, ToneMapCurve};
-//!
-//! let mut strip = [[0.5_f32, 1.2, 0.3], [0.8, 2.0, 0.1]];
-//! ToneMapCurve::Narkowicz.map_strip(&mut strip);
-//! ```
-//!
-//! Full-format composition via `zenpixels-convert` (`u8`/`u16`/`f16`/`f32`,
-//! PQ/HLG/sRGB/ICC, CICP primaries, custom [`DiffuseWhite`]):
+//! Plug any zentone curve into [`zenpixels_convert::PixelPlan::convert`] (or
+//! `convert_into` to write into a caller-owned `PixelViewMut`). `zenpixels-convert`
+//! decodes PQ/HLG/sRGB/ICC, handles bit depths (`u8`/`u10`/`u16`/`f16`/`f32`)
+//! and layouts (`RGB`/`RGBA`/`BGRA`), converts CICP primaries, measures or
+//! reads HDR peak luminance, runs your zentone curve, and applies OKLch gamut
+//! compression:
 //!
 //! ```
 //! # #[cfg(feature = "std")]
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! use std::sync::Arc;
-//! use zenpixels::{DiffuseWhite, Nits, PixelFormat};
-//! use zenpixels_convert::{ConvertPolicy, RowPlan};
+//! use zenpixels::{DiffuseWhite, Nits, PeakSource, PixelBuf, PixelFormat};
+//! use zenpixels_convert::{ConvertPolicy, PixelPlan};
 //! use zentone::{Bt2408, EetfSpace};
+//!
+//! // Any decoded HDR buffer or borrowed PixelView (PQ, HLG, Display P3, BT.2020, etc.):
+//! let hdr = PixelBuf::new_raw_zeroed(4, 2, PixelFormat::RGB16_BT2100_PQ)?;
 //!
 //! let policy = ConvertPolicy::display_sdr(
 //!     DiffuseWhite::BT2408,
@@ -90,6 +76,78 @@
 //! .with_tone_mapper(Arc::new(
 //!     Bt2408::pipeline_managed().with_space(EetfSpace::Ictcp),
 //! ));
+//!
+//! // Full-image conversion with explicit peak (or `PixelPlan::convert` to measure automatically,
+//! // or `PixelPlan::convert_into_with_peak` to write into a caller-owned `PixelViewMut`):
+//! let sdr: PixelBuf = PixelPlan::convert_with_peak(
+//!     &hdr.as_view(),
+//!     PixelFormat::RGB8_SRGB,
+//!     &policy,
+//!     PeakSource::Fixed(Nits::new_positive_or_panic(1000.0)),
+//! )?;
+//! assert_eq!((sdr.width(), sdr.height()), (4, 2));
+//! # Ok(())
+//! # }
+//! # #[cfg(not(feature = "std"))]
+//! # fn main() {}
+//! ```
+//!
+//! ## 2. Streaming row-by-row HDR → SDR (`RowPlan`)
+//!
+//! For codecs, image servers, and low-RAM pipelines, build a [`zenpixels_convert::RowPlan`]
+//! once per image and convert scanlines one row at a time (pass `Some(&pulse)`
+//! to `RowPlan::build_with_pulse` for cooperative `how_far::Pulse` cancellation):
+//!
+//! ```
+//! # #[cfg(feature = "std")]
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! use std::sync::Arc;
+//! use zenpixels::{DiffuseWhite, Nits, PixelFormat};
+//! use zenpixels_convert::{ConvertPolicy, RowPlan};
+//! use zentone::{DEFAULT_MOBIUS_KNEE, Mobius};
+//!
+//! let policy = ConvertPolicy::display_sdr(
+//!     DiffuseWhite::BT2408,
+//!     Nits::new_positive_or_panic(203.0),
+//! )
+//! .with_tone_mapper(Arc::new(Mobius::pipeline_managed(DEFAULT_MOBIUS_KNEE)));
+//!
+//! let plan = RowPlan::build(
+//!     PixelFormat::RGB16_BT2100_PQ,
+//!     PixelFormat::RGB8_SRGB,
+//!     &policy,
+//!     Some(Nits::new_positive_or_panic(1000.0)),
+//! )?;
+//!
+//! let pq_row = vec![0u8; 4 * 6]; // 4 RGB16 pixels
+//! let mut srgb_row = vec![0u8; 4 * 3];
+//! plan.convert_row(&pq_row, &mut srgb_row, 4)?;
+//! # Ok(())
+//! # }
+//! # #[cfg(not(feature = "std"))]
+//! # fn main() {}
+//! ```
+//!
+//! ## 3. Custom `DiffuseWhite` (80 cd/m² sRGB, 100 cd/m² broadcast, 203 cd/m² BT.2408)
+//!
+//! Physical-nit curves ([`Bt2408`], [`Bt2446B`], [`Bt2446C`], [`Mobius`]) pick up
+//! any target display white from `ConvertPolicy::display_sdr(dw, target)`.
+//! Scene-referred curves ([`ToneMapCurve`], [`FilmicSpline`]) anchor `1.0` to a
+//! custom [`DiffuseWhite`] via [`.with_diffuse_white(dw)`](ToneMapCurve::with_diffuse_white):
+//!
+//! ```
+//! # #[cfg(feature = "std")]
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! use std::sync::Arc;
+//! use zenpixels::{DiffuseWhite, Nits, PixelFormat};
+//! use zenpixels_convert::{ConvertPolicy, RowPlan};
+//! use zentone::{AgxLook, ToneMapCurve};
+//!
+//! let dw = DiffuseWhite::new_or_panic(100.0);
+//! let policy = ConvertPolicy::display_sdr(dw, Nits::new_positive_or_panic(100.0))
+//!     .with_tone_mapper(Arc::new(
+//!         ToneMapCurve::Agx(AgxLook::Default).with_diffuse_white(dw),
+//!     ));
 //!
 //! let _plan = RowPlan::build(
 //!     PixelFormat::RGB16_BT2100_PQ,
@@ -102,6 +160,52 @@
 //! # #[cfg(not(feature = "std"))]
 //! # fn main() {}
 //! ```
+//!
+//! ## 4. ISO 21496-1 / Ultra HDR gain-map splitting on `zenpixels` views
+//!
+//! Split a strided linear-light HDR [`zenpixels::PixelView`] into an SDR base
+//! [`zenpixels::PixelViewMut`] plus a `log2` gain [`zenpixels::PlaneViewMut`]
+//! (`PlaneRole::Y`), then reconstruct at any partial display headroom
+//! `weight ∈ [-1, 1]`. See [`gainmap`] for full details.
+//!
+//! ## 5. Direct in-place linear-light `PixelViewMut` or typed RGB/RGBA strips
+//!
+//! When your pipeline already holds decoded linear-light `f32` pixels (e.g.
+//! custom renderers, shaders, or LUT generators), call [`ToneMap::map_view_mut`]
+//! on a strided `PixelViewMut` or [`ToneMap::map_strip`] / [`ToneMap::map_rgba_strip`]
+//! directly — zero heap allocation, bit-exact across all paths:
+//!
+//! ```
+//! # fn main() -> Result<(), Box<dyn core::error::Error>> {
+//! use zenpixels::{PixelBuf, PixelFormat};
+//! use zentone::{Bt2408, EetfSpace, Nits, ToneMap, ToneMapCurve};
+//!
+//! // Strided linear-f32 PixelViewMut (validates Transfer::Linear + non-premul alpha):
+//! let mut buf = PixelBuf::new_raw_zeroed(4, 2, PixelFormat::RGBF32_LINEAR)?;
+//! let curve = Bt2408::new(
+//!     Nits::new_positive_or_panic(1000.0),
+//!     Nits::new_positive_or_panic(203.0),
+//! )
+//! .with_space(EetfSpace::Ictcp);
+//! curve.map_view_mut(&mut buf.as_view_mut())?;
+//!
+//! // Or direct zero-overhead RGB / RGBA strips:
+//! let mut strip = [[0.5_f32, 1.2, 0.3], [0.8, 2.0, 0.1]];
+//! ToneMapCurve::Narkowicz.map_strip(&mut strip);
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # Choosing a curve
+//!
+//! | Goal | Recommended curve |
+//! |---|---|
+//! | Match phone / camera ISP SDR | `zenpixels_convert::Bt2446A` (`bt2446a` feature) |
+//! | Broadcast / reference HDR → SDR | [`Bt2408`] / [`Bt2390`] with [`EetfSpace::Ictcp`] (or `MaxRgb`) |
+//! | Video player parity (mpv / libplacebo) | [`Mobius::pipeline_managed`] (`DEFAULT_MOBIUS_KNEE = 0.30`) |
+//! | Creative filmic roll-off | [`ToneMapCurve::Agx`] (`AgxLook::Default`) or [`FilmicSpline::pipeline_managed`] |
+//! | Exact mathematical inverse in nits | [`Bt2446C`] (`map_nits` / `unmap_nits`) |
+//! | ISO 21496-1 / Ultra HDR gain map | [`gainmap::LumaGainMapSplitter`] over [`Bt2408`], [`Bt2446B`], [`Bt2446C`], [`Mobius`], [`FilmicSpline`], or [`ToneMapCurve`] |
 
 #![no_std]
 #![forbid(unsafe_code)]

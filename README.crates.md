@@ -30,14 +30,16 @@ Or `cargo add zentone`.
 
 In 0.3.0, zentone unconditionally implements `zenpixels_convert::ToneMapper` on all core curves, switches peak/primary/diffuse-white APIs to typed `Nits`, `Primaries`, and `DiffuseWhite` (re-exported from `zenpixels`), unifies `Bt2408` (alias `Bt2390`), `Mobius`, and `FilmicSpline` as typed structs, moves `Error`/`Result` into `experimental` (with `whereat::At<Error>`), namespaces `gainmap::*` cleanly under `zentone::gainmap`, guarantees 0-bit-diff parity across `map_rgb` / `map_strip` / `map_rgba_strip` / `map_row` / `map_into`, and drops everything that duplicated [`zenpixels-convert`](https://lib.rs/crates/zenpixels-convert) and [`linear-srgb`](https://lib.rs/crates/linear-srgb): the `pipeline`, `gamut`, `hlg`, and `sdr_hdr` modules, `TonemapScratch`, the `gainmap` PQ/HLG row/buffer wrappers, the opt-in `zenpixels`/`zenpixels-convert` feature flags, and the deprecated Reinhard curve family. APIs under `experimental` remain semver-unstable.
 
-## Examples
+## Common workflows
 
-Full-format composition via `zenpixels-convert` (`u8`/`u16`/`f16`/`f32`, `RGB`/`RGBA`/`BGRA`, CICP PQ/HLG/sRGB/ICC, BT.2020/P3/BT.709/AdobeRGB, custom `DiffuseWhite`):
+### 1. Whole-image HDR `PixelView` → SDR `PixelBuf` (recommended)
+
+Use [`zenpixels-convert`](https://lib.rs/crates/zenpixels-convert)'s `PixelPlan::convert` (or `convert_into` for a caller-owned `PixelViewMut`). `zenpixels-convert` handles PQ/HLG/sRGB/ICC transfers, bit depths (`u8`/`u10`/`u16`/`f16`/`f32`), layouts (`RGB`/`RGBA`/`BGRA`), CICP primary conversion, peak handling, and OKLch gamut compression:
 
 ```rust
 use std::sync::Arc;
-use zenpixels::{DiffuseWhite, Nits, PixelFormat};
-use zenpixels_convert::{ConvertPolicy, RowPlan};
+use zenpixels::{DiffuseWhite, Nits, PeakSource, PixelBuf, PixelFormat};
+use zenpixels_convert::{ConvertPolicy, PixelPlan};
 use zentone::{Bt2408, EetfSpace};
 
 let policy = ConvertPolicy::display_sdr(
@@ -48,15 +50,44 @@ let policy = ConvertPolicy::display_sdr(
     Bt2408::pipeline_managed().with_space(EetfSpace::Ictcp),
 ));
 
+// Explicit peak (or use `PixelPlan::convert` / `PeakSource::Measured` / `PeakSource::Declared`,
+// or `PixelPlan::convert_into_with_peak` to write into a caller-owned `PixelViewMut`):
+let sdr: PixelBuf = PixelPlan::convert_with_peak(
+    &hdr_view, // borrowed zenpixels::PixelView<'_> (PQ, HLG, Display P3, BT.2020, …)
+    PixelFormat::RGB8_SRGB,
+    &policy,
+    PeakSource::Fixed(Nits::new_positive_or_panic(1000.0)),
+)?;
+```
+
+### 2. Streaming row-by-row HDR → SDR (`RowPlan`)
+
+For codecs, servers, and low-RAM pipelines, build a `RowPlan` once and stream scanlines (use `RowPlan::build_with_pulse` for cooperative `how_far::Pulse` cancellation):
+
+```rust
+use std::sync::Arc;
+use zenpixels::{DiffuseWhite, Nits, PixelFormat};
+use zenpixels_convert::{ConvertPolicy, RowPlan};
+use zentone::{DEFAULT_MOBIUS_KNEE, Mobius};
+
+let policy = ConvertPolicy::display_sdr(
+    DiffuseWhite::BT2408,
+    Nits::new_positive_or_panic(203.0),
+)
+.with_tone_mapper(Arc::new(Mobius::pipeline_managed(DEFAULT_MOBIUS_KNEE)));
+
 let plan = RowPlan::build(
     PixelFormat::RGB16_BT2100_PQ,
     PixelFormat::RGB8_SRGB,
     &policy,
     Some(Nits::new_positive_or_panic(1000.0)),
 )?;
+plan.convert_row(&pq_row_bytes, &mut srgb_row_bytes, width)?;
 ```
 
-Custom `DiffuseWhite` with a scene-referred curve:
+### 3. Custom `DiffuseWhite` (80 / 100 / 203 cd/m²)
+
+Physical curves (`Bt2408`, `Bt2446B`, `Bt2446C`, `Mobius`) read the target peak directly from `ConvertPolicy::display_sdr(dw, target)`. Scene-referred curves (`ToneMapCurve`, `FilmicSpline`) anchor `1.0` to any custom `DiffuseWhite` via `.with_diffuse_white(dw)`:
 
 ```rust
 use std::sync::Arc;
@@ -71,42 +102,67 @@ let policy = ConvertPolicy::display_sdr(dw, Nits::new_positive_or_panic(100.0))
     ));
 ```
 
-Direct linear-light strip evaluation (`&mut [[f32; 3]]` or `&mut [[f32; 4]]`, alpha preserved):
+### 4. ISO 21496-1 / Ultra HDR gain-map splitting on `zenpixels` views
+
+`LumaGainMapSplitter::split_view` reads primaries and row strides directly from `PixelView` / `PixelViewMut` / `PlaneViewMut` (`PlaneFormat::new(PlaneRole::Y, SampleType::F32)`), emits ISO 21496-1 `log2` gains + `SplitStats` bounds, and `apply_view_weighted` reconstructs HDR at any display headroom `weight ∈ [-1, 1]`:
 
 ```rust
-use zentone::{Bt2408, Nits, ToneMap};
+use zenpixels::{PlaneFormat, PlaneRole, PlaneViewMut, Primaries, SampleType};
+use zentone::gainmap::{LumaGainMapSplitter, SplitConfig, SplitStats};
+use zentone::{Bt2408, Nits};
+
+let splitter = LumaGainMapSplitter::new(
+    Bt2408::new(
+        Nits::new_positive_or_panic(1000.0),
+        Nits::new_positive_or_panic(203.0),
+    ),
+    SplitConfig::new().with_primaries(Primaries::Bt2020),
+);
+
+let mut stats = SplitStats::default();
+splitter.split_view(&hdr_view, &mut sdr_view_mut, &mut gain_plane_mut, &mut stats)?;
+// Reconstruct for a display with 50% HDR headroom (or 1.0 for full HDR):
+splitter.apply_view_weighted(&sdr_view, &gain_plane, &mut hdr_out_mut, 0.5)?;
+```
+
+The splitter emits raw `f32` `log2` gain; transfer decoding, primary conversion, and container/`u8` quantization live in [`zenpixels-convert`](https://lib.rs/crates/zenpixels-convert) and [`linear-srgb`](https://lib.rs/crates/linear-srgb).
+
+### 5. Direct in-place linear-light `PixelViewMut` or typed strips
+
+For custom renderers or pipelines that already hold decoded linear-light `f32` pixels (non-premultiplied RGB/RGBA), call `ToneMap::map_view_mut` on strided/cropped `PixelViewMut`s, or `ToneMap::map_strip(&mut [[f32; 3]])` / `map_rgba_strip(&mut [[f32; 4]])` directly:
+
+```rust
+use zentone::{Bt2408, EetfSpace, Nits, ToneMap};
 
 let tm = Bt2408::new(
     Nits::new_positive_or_panic(4000.0),
     Nits::new_positive_or_panic(203.0),
-);
+)
+.with_space(EetfSpace::Ictcp);
+
+tm.map_view_mut(&mut linear_f32_view_mut)?;
+// Or on a flat typed strip:
 let mut strip = [[0.3_f32, 0.5, 0.2], [0.7, 0.1, 0.9]];
 tm.map_strip(&mut strip);
 ```
 
-ISO 21496-1 / Ultra HDR linear-light gain-map splitter — round-trippable HDR ↔ (SDR, `log2` gain):
+## Choosing a curve
 
-```rust
-use zentone::gainmap::{LumaGainMapSplitter, SplitConfig, SplitStats};
-use zentone::{Primaries, ToneMapCurve};
-
-let cfg = SplitConfig::new().with_primaries(Primaries::Bt2020);
-let splitter = LumaGainMapSplitter::new(ToneMapCurve::HableFilmic, cfg);
-let hdr = [[0.5_f32, 1.2, 0.3]];
-let mut sdr_out = [[0.0_f32; 3]; 1];
-let mut gain_out = [0.0_f32; 1];
-let mut stats = SplitStats::default();
-splitter.split_strip(&hdr, &mut sdr_out, &mut gain_out, &mut stats);
-```
-
-The splitter emits ISO 21496-1 `f32` `log2` gain; transfer decoding, primary conversion, and container/`u8` quantization live in [`zenpixels-convert`](https://lib.rs/crates/zenpixels-convert) and [`linear-srgb`](https://lib.rs/crates/linear-srgb).
+| Goal | Recommended curve |
+|---|---|
+| Match camera / phone ISP SDR | `zenpixels_convert::Bt2446A` (`bt2446a` feature) |
+| Broadcast / reference HDR → SDR | `Bt2408` / `Bt2390` with `EetfSpace::Ictcp` (or `MaxRgb`) |
+| Video player parity (mpv / libplacebo) | `Mobius::pipeline_managed(DEFAULT_MOBIUS_KNEE)` |
+| Creative filmic roll-off | `ToneMapCurve::Agx(AgxLook::Default)` or `FilmicSpline::pipeline_managed()` |
+| Exact invertible luminance curve | `Bt2446C` (`map_nits` / `unmap_nits`) |
+| ISO 21496-1 / Ultra HDR gain map | `gainmap::LumaGainMapSplitter` over any `LumaToneMap` curve |
 
 ## API tiers
 
-- **`zenpixels-convert` DI (recommended for images).** Every core curve (`Bt2408` / `Bt2390`, `Bt2446B`, `Bt2446C`, `Mobius`, `FilmicSpline`, `ToneMapCurve`, `AnchoredCurve`) plus pipeline-managed descriptors (`Bt2408PipelineManaged`, `Bt2446BPipelineManaged`, `Bt2446CPipelineManaged`, `MobiusPipelineManaged`, `FilmicSplinePipelineManaged`) implements `zenpixels_convert::ToneMapper` (whose prepared executor implements `StripMapper`) and plugs into `ConvertPolicy::with_tone_mapper(...)` / `RowPlan` / `PixelPlan`.
-- **Direct strip / row SIMD.** `ToneMap::map_strip`, `ToneMap::map_rgba_strip`, `ToneMap::map_row`, `ToneMap::map_into`, and `ToneMap::map_rgb` operate directly on linear-light `f32` pixels with bit-exact parity across all paths (`0` ULP difference between single-pixel, tail, full-strip, and RGBA calls).
+- **`zenpixels-convert` DI (recommended for images).** Every core curve (`Bt2408` / `Bt2390`, `Bt2446B`, `Bt2446C`, `Mobius`, `FilmicSpline`, `ToneMapCurve`, `AnchoredCurve`) plus pipeline-managed descriptors (`Bt2408PipelineManaged`, `Bt2446BPipelineManaged`, `Bt2446CPipelineManaged`, `MobiusPipelineManaged`, `FilmicSplinePipelineManaged`) implements `zenpixels_convert::ToneMapper` (whose prepared executor implements `StripMapper`) and plugs into `ConvertPolicy::with_tone_mapper(...)` / `PixelPlan` / `RowPlan`.
+- **Direct linear-light `PixelViewMut` & strip SIMD.** `ToneMap::map_view_mut` validates linear `f32` RGB/RGBA views across arbitrary row strides; `ToneMap::map_strip`, `ToneMap::map_rgba_strip`, `ToneMap::map_row`, `ToneMap::map_into`, and `ToneMap::map_rgb` operate directly on linear-light `f32` pixels with bit-exact parity across all paths (`0` ULP difference between single-pixel, tail, full-strip, RGBA, and view calls).
 - **Scalar reference functions (`curves`).** `filmic_narkowicz`, `hable_filmic`, `aces_ap1`, `agx_tonemap`, `bt2390_tonemap`, and `bt2390_tonemap_ext` for direct scalar use and cross-checks.
-- **Gain-map splitter (`gainmap`).** `LumaGainMapSplitter`, `LumaToneMap`, `SplitConfig`, `SplitStats`, and `LumaFn`, with direct `LumaToneMap` impls on `Bt2408`, `Bt2446B`, `Bt2446C`, `Mobius`, `FilmicSpline`, and `ToneMapCurve`.
+- **Gain-map splitter (`gainmap`).** `LumaGainMapSplitter` (`split_view`, `apply_view`, `apply_view_weighted`, `split_strip`, `apply_strip_weighted`, `split_row`, `apply_row`, `apply_row_weighted`), `LumaToneMap`, `SplitConfig`, `SplitStats`, and `LumaFn`, with direct `LumaToneMap` impls on `Bt2408`, `Bt2446B`, `Bt2446C`, `Mobius`, `FilmicSpline`, and `ToneMapCurve`.
 - **Experimental (`experimental` feature).** `experimental::Aces2OutputTransform`, `experimental::Aces2DisplayTransform`, `experimental::aces` (ACEScct / ACEScc, ASC CDL, ACES 1.3 RGC), `experimental::AdaptiveTonemapper`, `experimental::StreamingTonemapper`, `experimental::ProfileToneCurve`, `experimental::detect::detect_standard`, and `experimental::{Error, Result}`. Feature-gated, semver-unstable.
 
 ## Curves

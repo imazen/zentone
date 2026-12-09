@@ -7,6 +7,10 @@
 //! through the same strip implementation so every path produces bit-identical
 //! pixels.
 
+use whereat::{At, ResultAtExt};
+use zenpixels::{AlphaMode, BitPacking, ChannelOrder, PixelViewMut, SampleType, Transfer};
+use zenpixels_convert::ConvertError;
+
 /// A linear-light RGB tonemapper.
 ///
 /// Implementors provide [`map_rgb`](Self::map_rgb) and optionally override
@@ -133,6 +137,60 @@ pub trait ToneMap {
         );
         dst.copy_from_slice(src);
         self.map_row(dst, channels);
+    }
+
+    /// Tonemap a strided linear-light `f32` [`PixelViewMut`] in place.
+    ///
+    /// Accepts `RGBF32_LINEAR` or `RGBAF32_LINEAR` views (any row stride or
+    /// cropped sub-rectangle) with non-premultiplied alpha (`None`, `Opaque`,
+    /// or `Straight`), delegating each row zero-copy to
+    /// [`map_strip`](Self::map_strip) or
+    /// [`map_rgba_strip`](Self::map_rgba_strip).
+    ///
+    /// For wire-format inputs (`u8`/`u16`/`f16`, PQ, HLG, sRGB, ICC,
+    /// premultiplied alpha, or primary conversion), plug the curve into
+    /// [`zenpixels_convert::PixelPlan::convert`] / `convert_into` via
+    /// [`zenpixels_convert::ConvertPolicy::with_tone_mapper`] instead.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConvertError::UnsupportedRoute`] if `view` is not linear-light
+    /// `f32` `Rgb`/`Rgba` (non-premultiplied), or [`ConvertError::Buffer`] if
+    /// row alignment fails.
+    fn map_view_mut(&self, view: &mut PixelViewMut<'_>) -> Result<(), At<ConvertError>> {
+        let fmt = view.format();
+        let layout = fmt.layout();
+        let color = fmt.color();
+        if !color.is_rgb()
+            || color.transfer() != Some(Transfer::Linear)
+            || color.alpha() == AlphaMode::Premultiplied
+            || layout.sample() != SampleType::F32
+            || layout.packing() != BitPacking::Full
+        {
+            return Err(whereat::at!(ConvertError::UnsupportedRoute));
+        }
+        let order = layout.order();
+        let height = view.height();
+        match order {
+            ChannelOrder::Rgb => {
+                for y in 0..height {
+                    let row = view
+                        .row_as_mut::<[f32; 3]>(y)
+                        .map_err_at(ConvertError::from)?;
+                    self.map_strip(row);
+                }
+            }
+            ChannelOrder::Rgba => {
+                for y in 0..height {
+                    let row = view
+                        .row_as_mut::<[f32; 4]>(y)
+                        .map_err_at(ConvertError::from)?;
+                    self.map_rgba_strip(row);
+                }
+            }
+            _ => return Err(whereat::at!(ConvertError::UnsupportedRoute)),
+        }
+        Ok(())
     }
 }
 
@@ -290,5 +348,103 @@ mod tests {
         let src = [0.5_f32; 6];
         let mut dst = [0.0_f32; 3];
         ToneMapCurve::Clamp.map_into(&src, &mut dst, 3);
+    }
+
+    #[test]
+    fn map_view_mut_strided_cropped_rgb_and_rgba_bit_exact() {
+        use zenpixels::{PixelBuf, PixelFormat, PixelRect};
+
+        let tm = Bt2408::ictcp(
+            Nits::new_positive_or_panic(1000.0),
+            Nits::new_positive_or_panic(203.0),
+        );
+
+        // RGB 6×4 buffer, crop a 4×2 sub-rectangle at (1, 1) to exercise real row stride > width.
+        let mut rgb_buf = PixelBuf::new_raw_zeroed(6, 4, PixelFormat::RGBF32_LINEAR).unwrap();
+        {
+            let mut v = rgb_buf.as_view_mut();
+            for y in 0..4 {
+                let row = v.row_as_mut::<[f32; 3]>(y).unwrap();
+                for (x, px) in row.iter_mut().enumerate() {
+                    *px = [0.1 + x as f32 * 0.12, 0.05 + y as f32 * 0.2, 0.3];
+                }
+            }
+        }
+        let orig_corner = rgb_buf.as_view().row_as::<[f32; 3]>(0).unwrap()[0];
+        let mut expected_row1 = rgb_buf.as_view().row_as::<[f32; 3]>(1).unwrap()[1..5].to_vec();
+        tm.map_strip(&mut expected_row1);
+
+        {
+            let mut sub = rgb_buf.crop_view_mut(PixelRect::new(1, 1, 4, 2)).unwrap();
+            tm.map_view_mut(&mut sub).unwrap();
+        }
+        // Outside crop untouched:
+        assert_eq!(
+            rgb_buf.as_view().row_as::<[f32; 3]>(0).unwrap()[0],
+            orig_corner
+        );
+        // Inside crop bit-exact with map_strip:
+        let mapped_row1 = &rgb_buf.as_view().row_as::<[f32; 3]>(1).unwrap()[1..5];
+        for (a, b) in mapped_row1.iter().zip(&expected_row1) {
+            for c in 0..3 {
+                assert_eq!(a[c].to_bits(), b[c].to_bits());
+            }
+        }
+
+        // RGBA 4×2 preserves alpha bit-for-bit.
+        let mut rgba_buf = PixelBuf::new_raw_zeroed(4, 2, PixelFormat::RGBAF32_LINEAR).unwrap();
+        {
+            let mut v = rgba_buf.as_view_mut();
+            for y in 0..2 {
+                let row = v.row_as_mut::<[f32; 4]>(y).unwrap();
+                for (x, px) in row.iter_mut().enumerate() {
+                    *px = [0.4, 0.2, 0.8, 0.25 + x as f32 * 0.15];
+                }
+            }
+        }
+        tm.map_view_mut(&mut rgba_buf.as_view_mut()).unwrap();
+        for y in 0..2 {
+            let row = rgba_buf.as_view().row_as::<[f32; 4]>(y).unwrap();
+            for (x, px) in row.iter().enumerate() {
+                assert_eq!(px[3].to_bits(), (0.25 + x as f32 * 0.15_f32).to_bits());
+                assert!(px[0] > 0.0 && px[0] <= 1.0);
+            }
+        }
+    }
+
+    #[test]
+    fn map_view_mut_rejects_nonlinear_and_premultiplied_views() {
+        use zenpixels::{PixelBuf, PixelFormat};
+
+        let tm = ToneMapCurve::Narkowicz;
+
+        let mut srgb = PixelBuf::new_raw_zeroed(4, 2, PixelFormat::RGB8_SRGB).unwrap();
+        assert_eq!(
+            *tm.map_view_mut(&mut srgb.as_view_mut())
+                .unwrap_err()
+                .error(),
+            ConvertError::UnsupportedRoute
+        );
+
+        let mut pq = PixelBuf::new_raw_zeroed(4, 2, PixelFormat::RGB16_BT2100_PQ).unwrap();
+        assert_eq!(
+            *tm.map_view_mut(&mut pq.as_view_mut()).unwrap_err().error(),
+            ConvertError::UnsupportedRoute
+        );
+
+        let mut premul = PixelBuf::new_raw_zeroed(
+            4,
+            2,
+            PixelFormat::RGBAF32_LINEAR
+                .with_alpha(AlphaMode::Premultiplied)
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            *tm.map_view_mut(&mut premul.as_view_mut())
+                .unwrap_err()
+                .error(),
+            ConvertError::UnsupportedRoute
+        );
     }
 }

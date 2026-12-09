@@ -15,12 +15,65 @@
 //!
 //! ## Input coordinates
 //!
-//! - **Transfer**: linear light (decode PQ/HLG/sRGB beforehand).
+//! - **Transfer**: linear light (decode PQ/HLG/sRGB beforehand via
+//!   `zenpixels-convert` or `linear-srgb`).
 //! - **Signal range**: full range, non-negative.
-//! - **Primaries**: declare via [`SplitConfig::with_primaries`] (default
-//!   [`Primaries::Bt2020`]).
+//! - **Primaries**: read automatically from [`PixelView`] in
+//!   [`LumaGainMapSplitter::split_view`], or declared via
+//!   [`SplitConfig::with_primaries`] (default [`Primaries::Bt2020`]) for raw
+//!   strip/row calls.
+//!
+//! # Real-world workflow (`zenpixels` views)
+//!
+//! ```
+//! # fn main() -> Result<(), Box<dyn core::error::Error>> {
+//! use zenpixels::{
+//!     PixelBuf, PixelFormat, PlaneFormat, PlaneRole, PlaneViewMut, Primaries, SampleType,
+//! };
+//! use zentone::gainmap::{LumaGainMapSplitter, SplitConfig, SplitStats};
+//! use zentone::{Bt2408, Nits};
+//!
+//! let fmt = PixelFormat::RGBF32_LINEAR.with_primaries(Primaries::Bt2020)?;
+//! let mut hdr = PixelBuf::new_raw_zeroed(4, 2, fmt.clone())?;
+//! for y in 0..2 {
+//!     hdr.as_view_mut().row_as_mut::<[f32; 3]>(y)?.fill([0.5, 0.5, 0.5]);
+//! }
+//! let mut sdr = PixelBuf::new_raw_zeroed(4, 2, fmt.clone())?;
+//! let mut gain_samples = [0.0_f32; 8];
+//! let gain_fmt = PlaneFormat::new(PlaneRole::Y, SampleType::F32);
+//! let mut gain_plane = PlaneViewMut::from_samples(&mut gain_samples, 4, 2, gain_fmt)?;
+//!
+//! let splitter = LumaGainMapSplitter::new(
+//!     Bt2408::new(
+//!         Nits::new_positive_or_panic(1000.0),
+//!         Nits::new_positive_or_panic(203.0),
+//!     ),
+//!     SplitConfig::new().with_primaries(Primaries::Bt2020),
+//! );
+//!
+//! // Split HDR → (SDR base, log2 gain map) + frame gain bounds for ISO 21496-1 metadata:
+//! let mut stats = SplitStats::default();
+//! splitter.split_view(&hdr.as_view(), &mut sdr.as_view_mut(), &mut gain_plane, &mut stats)?;
+//! assert!(stats.observed_max_log2() >= stats.observed_min_log2());
+//!
+//! // Reconstruct at 50% HDR display headroom (weight = 0.5) or full HDR (weight = 1.0):
+//! let mut reconstructed = PixelBuf::new_raw_zeroed(4, 2, fmt)?;
+//! splitter.apply_view_weighted(
+//!     &sdr.as_view(),
+//!     &gain_plane.as_view(),
+//!     &mut reconstructed.as_view_mut(),
+//!     1.0,
+//! )?;
+//! # Ok(())
+//! # }
+//! ```
 
-use zenpixels::Primaries;
+use whereat::{At, ResultAtExt};
+use zenpixels::{
+    AlphaMode, BitPacking, ChannelOrder, PixelFormat, PixelView, PixelViewMut, PlaneFormat,
+    PlaneView, PlaneViewMut, Primaries, SampleType, Transfer,
+};
+use zenpixels_convert::ConvertError;
 
 use crate::math::{exp2f, log2f};
 use crate::{Bt2408, Bt2446B, Bt2446C, FilmicSpline, Mobius, ToneMap, ToneMapCurve};
@@ -445,12 +498,162 @@ impl<T: LumaToneMap> LumaGainMapSplitter<T> {
         }
     }
 
+    /// Encode a strided linear-light `f32` HDR [`PixelView`] into a linear SDR
+    /// [`PixelViewMut`] plus a single-channel `f32` `log2` gain [`PlaneViewMut`].
+    ///
+    /// Validates matching dimensions, linear-light `f32` `Rgb`/`Rgba` layout
+    /// (non-premultiplied alpha), matching primaries between `hdr` and
+    /// `sdr_out`, and a single-component `f32` gain plane. Luminance weights
+    /// are derived automatically from `hdr.format()`'s primaries (falling back
+    /// to [`SplitConfig::luma_weights`] if primaries are `Unknown`).
+    ///
+    /// Operates row-by-row zero-copy across arbitrary row strides and cropped
+    /// sub-views.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConvertError::DimensionMismatch`] if view dimensions disagree,
+    /// [`ConvertError::UnsupportedRoute`] if formats/transfers/primaries/alpha
+    /// modes are unsupported or mismatched, or [`ConvertError::Buffer`] if row
+    /// alignment fails.
+    pub fn split_view(
+        &self,
+        hdr: &PixelView<'_>,
+        sdr_out: &mut PixelViewMut<'_>,
+        gain_out: &mut PlaneViewMut<'_>,
+        stats: &mut SplitStats,
+    ) -> Result<(), At<ConvertError>> {
+        if hdr.width() != sdr_out.width()
+            || hdr.height() != sdr_out.height()
+            || hdr.width() != gain_out.width()
+            || hdr.height() != gain_out.height()
+        {
+            return Err(whereat::at!(ConvertError::DimensionMismatch));
+        }
+        let (order, primaries) = validate_linear_rgb_pair(hdr.format(), sdr_out.format())?;
+        validate_f32_gain_plane(gain_out.format())?;
+
+        let luma = primaries
+            .and_then(Primaries::try_luma_weights)
+            .unwrap_or(self.cfg.luma_weights);
+        let height = hdr.height();
+        match order {
+            ChannelOrder::Rgb => {
+                for y in 0..height {
+                    let h_row = hdr.row_samples::<f32>(y).map_err_at(ConvertError::from)?;
+                    let s_row = sdr_out
+                        .row_samples_mut::<f32>(y)
+                        .map_err_at(ConvertError::from)?;
+                    let g_row = gain_out
+                        .row_as_mut::<f32>(y)
+                        .map_err_at(ConvertError::from)?;
+                    self.split_cn_with_luma::<3>(h_row, s_row, g_row, luma, stats);
+                }
+            }
+            ChannelOrder::Rgba => {
+                for y in 0..height {
+                    let h_row = hdr.row_samples::<f32>(y).map_err_at(ConvertError::from)?;
+                    let s_row = sdr_out
+                        .row_samples_mut::<f32>(y)
+                        .map_err_at(ConvertError::from)?;
+                    let g_row = gain_out
+                        .row_as_mut::<f32>(y)
+                        .map_err_at(ConvertError::from)?;
+                    self.split_cn_with_luma::<4>(h_row, s_row, g_row, luma, stats);
+                }
+            }
+            _ => return Err(whereat::at!(ConvertError::UnsupportedRoute)),
+        }
+        Ok(())
+    }
+
+    /// Decode a strided linear-light `f32` SDR [`PixelView`] + `log2` gain
+    /// [`PlaneView`] into linear HDR [`PixelViewMut`] at full gain (`weight = 1.0`).
+    ///
+    /// # Errors
+    ///
+    /// See [`apply_view_weighted`](Self::apply_view_weighted).
+    pub fn apply_view(
+        &self,
+        sdr: &PixelView<'_>,
+        gain: &PlaneView<'_>,
+        hdr_out: &mut PixelViewMut<'_>,
+    ) -> Result<(), At<ConvertError>> {
+        self.apply_view_weighted(sdr, gain, hdr_out, 1.0)
+    }
+
+    /// Decode a strided linear-light `f32` SDR [`PixelView`] + `log2` gain
+    /// [`PlaneView`] into linear HDR [`PixelViewMut`] with an ISO 21496-1
+    /// display headroom `weight` in `[-1.0, 1.0]`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ConvertError::DimensionMismatch`] if view dimensions disagree,
+    /// [`ConvertError::UnsupportedRoute`] if formats/transfers/primaries/alpha
+    /// modes are unsupported or mismatched, or [`ConvertError::Buffer`] if row
+    /// alignment fails.
+    pub fn apply_view_weighted(
+        &self,
+        sdr: &PixelView<'_>,
+        gain: &PlaneView<'_>,
+        hdr_out: &mut PixelViewMut<'_>,
+        weight: f32,
+    ) -> Result<(), At<ConvertError>> {
+        if sdr.width() != hdr_out.width()
+            || sdr.height() != hdr_out.height()
+            || sdr.width() != gain.width()
+            || sdr.height() != gain.height()
+        {
+            return Err(whereat::at!(ConvertError::DimensionMismatch));
+        }
+        let (order, _primaries) = validate_linear_rgb_pair(sdr.format(), hdr_out.format())?;
+        validate_f32_gain_plane(gain.format())?;
+
+        let height = sdr.height();
+        match order {
+            ChannelOrder::Rgb => {
+                for y in 0..height {
+                    let s_row = sdr.row_samples::<f32>(y).map_err_at(ConvertError::from)?;
+                    let g_row = gain.row_as::<f32>(y).map_err_at(ConvertError::from)?;
+                    let h_row = hdr_out
+                        .row_samples_mut::<f32>(y)
+                        .map_err_at(ConvertError::from)?;
+                    self.apply_cn::<3>(s_row, g_row, h_row, weight);
+                }
+            }
+            ChannelOrder::Rgba => {
+                for y in 0..height {
+                    let s_row = sdr.row_samples::<f32>(y).map_err_at(ConvertError::from)?;
+                    let g_row = gain.row_as::<f32>(y).map_err_at(ConvertError::from)?;
+                    let h_row = hdr_out
+                        .row_samples_mut::<f32>(y)
+                        .map_err_at(ConvertError::from)?;
+                    self.apply_cn::<4>(s_row, g_row, h_row, weight);
+                }
+            }
+            _ => return Err(whereat::at!(ConvertError::UnsupportedRoute)),
+        }
+        Ok(())
+    }
+
     #[inline]
     fn split_cn<const CN: usize>(
         &self,
         hdr: &[f32],
         sdr: &mut [f32],
         gain: &mut [f32],
+        st: &mut SplitStats,
+    ) {
+        self.split_cn_with_luma::<CN>(hdr, sdr, gain, self.cfg.luma_weights, st);
+    }
+
+    #[inline]
+    fn split_cn_with_luma<const CN: usize>(
+        &self,
+        hdr: &[f32],
+        sdr: &mut [f32],
+        gain: &mut [f32],
+        luma_weights: [f32; 3],
         st: &mut SplitStats,
     ) {
         debug_assert!(CN == 3 || CN == 4);
@@ -462,7 +665,7 @@ impl<T: LumaToneMap> LumaGainMapSplitter<T> {
         assert_eq!(hdr.len(), sdr.len());
         assert_eq!(hdr.len() / CN, gain.len());
 
-        let [wr, wg, wb] = self.cfg.luma_weights;
+        let [wr, wg, wb] = luma_weights;
         let (b, a) = (self.cfg.base_offset, self.cfg.alternate_offset);
         let (lo, hi) = (self.cfg.min_log2, self.cfg.max_log2);
         let boost = self.curve.hdr_headroom_linear().max(1e-6);
@@ -560,6 +763,47 @@ impl<T: LumaToneMap> LumaGainMapSplitter<T> {
             }
         }
     }
+}
+
+fn validate_linear_rgb_pair(
+    a: &PixelFormat,
+    b: &PixelFormat,
+) -> Result<(ChannelOrder, Option<Primaries>), At<ConvertError>> {
+    let la = a.layout();
+    let lb = b.layout();
+    let ca = a.color();
+    let cb = b.color();
+    if !ca.is_rgb()
+        || !cb.is_rgb()
+        || ca.transfer() != Some(Transfer::Linear)
+        || cb.transfer() != Some(Transfer::Linear)
+        || ca.alpha() == AlphaMode::Premultiplied
+        || cb.alpha() == AlphaMode::Premultiplied
+        || la.sample() != SampleType::F32
+        || lb.sample() != SampleType::F32
+        || la.packing() != BitPacking::Full
+        || lb.packing() != BitPacking::Full
+        || la.order() != lb.order()
+    {
+        return Err(whereat::at!(ConvertError::UnsupportedRoute));
+    }
+    let order = la.order();
+    if !matches!(order, ChannelOrder::Rgb | ChannelOrder::Rgba) {
+        return Err(whereat::at!(ConvertError::UnsupportedRoute));
+    }
+    let pa = ca.primaries();
+    let pb = cb.primaries();
+    if pa != pb {
+        return Err(whereat::at!(ConvertError::UnsupportedRoute));
+    }
+    Ok((order, pa))
+}
+
+fn validate_f32_gain_plane(fmt: PlaneFormat) -> Result<(), At<ConvertError>> {
+    if fmt.sample() != SampleType::F32 || fmt.components() != 1 || fmt.packing().is_packed_word() {
+        return Err(whereat::at!(ConvertError::UnsupportedRoute));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -787,5 +1031,179 @@ mod tests {
         let mut gain = [0.0_f32; 6];
         let mut stats = SplitStats::default();
         split.split_row(&[0.0_f32; 12], &mut sdr, &mut gain, 2, &mut stats);
+    }
+
+    #[test]
+    fn split_view_and_apply_view_weighted_strided_roundtrip_and_auto_primaries() {
+        use zenpixels::{PixelBuf, PixelFormat, PixelRect, PlaneFormat, PlaneRole};
+
+        // BT.709 linear RGBA view inside a 6×4 buffer, cropped to 4×2 (padded stride).
+        let fmt_709 = PixelFormat::RGBAF32_LINEAR
+            .with_primaries(Primaries::Bt709)
+            .unwrap();
+        let mut hdr_buf = PixelBuf::new_raw_zeroed(6, 4, fmt_709.clone()).unwrap();
+        {
+            let mut v = hdr_buf.as_view_mut();
+            for y in 0..4 {
+                let row = v.row_as_mut::<[f32; 4]>(y).unwrap();
+                for (x, px) in row.iter_mut().enumerate() {
+                    let val = 0.05 + (x as f32 + y as f32) * 0.08;
+                    *px = [val * 0.96, val, val * 0.92, 0.3 + x as f32 * 0.1];
+                }
+            }
+        }
+        let mut sdr_buf = PixelBuf::new_raw_zeroed(4, 2, fmt_709.clone()).unwrap();
+        let mut rec_buf = PixelBuf::new_raw_zeroed(4, 2, fmt_709.clone()).unwrap();
+        let mut gain_samples = [0.0_f32; 8];
+        let gain_fmt = PlaneFormat::new(PlaneRole::Y, SampleType::F32);
+        let mut gain_plane = PlaneViewMut::from_samples(&mut gain_samples, 4, 2, gain_fmt).unwrap();
+
+        // SplitConfig intentionally defaults to Bt2020 — split_view should read Bt709 from view!
+        let splitter = LumaGainMapSplitter::new(
+            Bt2408::new(nits(1000.0), nits(203.0)),
+            SplitConfig::default(),
+        );
+        let hdr_crop = hdr_buf.crop_view(PixelRect::new(1, 1, 4, 2)).unwrap();
+        let mut stats = SplitStats::default();
+        splitter
+            .split_view(
+                &hdr_crop,
+                &mut sdr_buf.as_view_mut(),
+                &mut gain_plane,
+                &mut stats,
+            )
+            .unwrap();
+        assert_eq!(stats.clipped_sdr_pixels(), 0);
+        assert!(stats.observed_max_log2() >= stats.observed_min_log2());
+
+        // Compare row 0 gain against explicit Bt709 split_row — must be bit-exact!
+        let mut ref_sdr = [0.0_f32; 16];
+        let mut ref_gain = [0.0_f32; 4];
+        let mut ref_stats = SplitStats::default();
+        let ref_splitter = LumaGainMapSplitter::new(
+            Bt2408::new(nits(1000.0), nits(203.0)),
+            SplitConfig::new().with_primaries(Primaries::Bt709),
+        );
+        ref_splitter.split_row(
+            hdr_crop.row_samples::<f32>(0).unwrap(),
+            &mut ref_sdr,
+            &mut ref_gain,
+            4,
+            &mut ref_stats,
+        );
+        assert_eq!(gain_plane.as_view().row_as::<f32>(0).unwrap(), &ref_gain);
+
+        // Full reconstruction matches cropped HDR and preserves alpha bit-exact.
+        splitter
+            .apply_view(
+                &sdr_buf.as_view(),
+                &gain_plane.as_view(),
+                &mut rec_buf.as_view_mut(),
+            )
+            .unwrap();
+        for y in 0..2 {
+            let orig = hdr_crop.row_as::<[f32; 4]>(y).unwrap();
+            let rec = rec_buf.as_view().row_as::<[f32; 4]>(y).unwrap();
+            for (a, b) in orig.iter().zip(rec) {
+                for c in 0..3 {
+                    assert!((a[c] - b[c]).abs() < 1e-4, "drift: {a:?} vs {b:?}");
+                }
+                assert_eq!(a[3].to_bits(), b[3].to_bits());
+            }
+        }
+    }
+
+    #[test]
+    fn split_view_rejects_mismatched_dimensions_primaries_and_formats() {
+        use zenpixels::{PixelBuf, PixelFormat, PlaneFormat, PlaneRole};
+
+        let splitter = LumaGainMapSplitter::new(
+            Bt2408::new(nits(1000.0), nits(203.0)),
+            SplitConfig::default(),
+        );
+        let fmt_2020 = PixelFormat::RGBF32_LINEAR
+            .with_primaries(Primaries::Bt2020)
+            .unwrap();
+        let fmt_709 = PixelFormat::RGBF32_LINEAR
+            .with_primaries(Primaries::Bt709)
+            .unwrap();
+        let hdr = PixelBuf::new_raw_zeroed(4, 2, fmt_2020.clone()).unwrap();
+        let mut sdr_ok = PixelBuf::new_raw_zeroed(4, 2, fmt_2020).unwrap();
+        let mut sdr_bad_dim = PixelBuf::new_raw_zeroed(2, 2, fmt_709.clone()).unwrap();
+        let mut sdr_bad_prim = PixelBuf::new_raw_zeroed(4, 2, fmt_709).unwrap();
+        let mut gain_f32 = [0.0_f32; 8];
+        let mut gain_plane = PlaneViewMut::from_samples(
+            &mut gain_f32,
+            4,
+            2,
+            PlaneFormat::new(PlaneRole::Y, SampleType::F32),
+        )
+        .unwrap();
+        let mut stats = SplitStats::default();
+
+        // Dimension mismatch:
+        assert_eq!(
+            *splitter
+                .split_view(
+                    &hdr.as_view(),
+                    &mut sdr_bad_dim.as_view_mut(),
+                    &mut gain_plane,
+                    &mut stats,
+                )
+                .unwrap_err()
+                .error(),
+            ConvertError::DimensionMismatch
+        );
+
+        // Primaries mismatch:
+        assert_eq!(
+            *splitter
+                .split_view(
+                    &hdr.as_view(),
+                    &mut sdr_bad_prim.as_view_mut(),
+                    &mut gain_plane,
+                    &mut stats,
+                )
+                .unwrap_err()
+                .error(),
+            ConvertError::UnsupportedRoute
+        );
+
+        // Non-F32 gain plane (U8):
+        let mut gain_u8 = [0u8; 8];
+        let mut bad_gain = PlaneViewMut::from_samples(
+            &mut gain_u8,
+            4,
+            2,
+            PlaneFormat::new(PlaneRole::Y, SampleType::U8),
+        )
+        .unwrap();
+        assert_eq!(
+            *splitter
+                .split_view(
+                    &hdr.as_view(),
+                    &mut sdr_ok.as_view_mut(),
+                    &mut bad_gain,
+                    &mut stats,
+                )
+                .unwrap_err()
+                .error(),
+            ConvertError::UnsupportedRoute
+        );
+
+        // Non-linear PQ input:
+        let pq = PixelBuf::new_raw_zeroed(4, 2, PixelFormat::RGB16_BT2100_PQ).unwrap();
+        assert_eq!(
+            *splitter
+                .split_view(
+                    &pq.as_view(),
+                    &mut sdr_ok.as_view_mut(),
+                    &mut gain_plane,
+                    &mut stats,
+                )
+                .unwrap_err()
+                .error(),
+            ConvertError::UnsupportedRoute
+        );
     }
 }

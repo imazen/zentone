@@ -11,10 +11,10 @@ use std::sync::Arc;
 use enough::StopReason;
 use how_far::StopOnly;
 use zenpixels::{
-    AlphaMode, Cicp, DiffuseWhite, HlgMode, HlgRendering, Nits, PixelFormat, Primaries,
-    SampleLayout, Transfer,
+    AlphaMode, Cicp, DiffuseWhite, HlgMode, HlgRendering, Nits, PeakSource, PixelBuf, PixelFormat,
+    Primaries, SampleLayout, Transfer,
 };
-use zenpixels_convert::{ConvertError, ConvertPolicy, RowPlan, ToneMapper};
+use zenpixels_convert::{ConvertError, ConvertPolicy, PixelPlan, RowPlan, ToneMapper};
 use zentone::{
     AgxLook, Bt2390, Bt2408, Bt2446B, Bt2446C, DEFAULT_MOBIUS_KNEE, EetfSpace, FilmicSpline,
     FilmicSplineConfig, Mobius, ToneMapCurve,
@@ -611,4 +611,58 @@ fn prepare_honors_how_far_cancellation() {
         matches!(err.error(), ConvertError::Cancelled(StopReason::Cancelled)),
         "expected Cancelled, got {err}"
     );
+}
+
+#[test]
+fn pixel_plan_converts_whole_hdr_pixel_view_to_sdr_buf_and_view_mut() {
+    let ramp = [0.0_f32, 50.0, 203.0, 1000.0];
+    let mut hdr = PixelBuf::new_raw_zeroed(4, 2, PixelFormat::RGB16_BT2100_PQ).unwrap();
+    {
+        let mut v = hdr.as_view_mut();
+        for y in 0..2 {
+            let row = v.row_as_mut::<[u16; 3]>(y).unwrap();
+            for (x, &l_nits) in ramp.iter().enumerate() {
+                let q = nits_to_pq_u16(l_nits);
+                row[x] = [q, q, q];
+            }
+        }
+    }
+
+    let policy = sdr_policy().with_tone_mapper(Arc::new(
+        Bt2408::pipeline_managed().with_space(EetfSpace::Ictcp),
+    ));
+
+    // Whole-image `PixelPlan::convert_with_peak` -> owned `PixelBuf`:
+    let sdr = PixelPlan::convert_with_peak(
+        &hdr.as_view(),
+        PixelFormat::RGB8_SRGB,
+        &policy,
+        PeakSource::Fixed(nits(1000.0)),
+    )
+    .unwrap();
+    assert_eq!((sdr.width(), sdr.height()), (4, 2));
+
+    // Caller-owned `PixelPlan::convert_into_with_peak` -> `&mut PixelViewMut`:
+    let mut dst_buf = PixelBuf::new_raw_zeroed(4, 2, PixelFormat::RGB8_SRGB).unwrap();
+    PixelPlan::convert_into_with_peak(
+        &hdr.as_view(),
+        &mut dst_buf.as_view_mut(),
+        &policy,
+        PeakSource::Fixed(nits(1000.0)),
+    )
+    .unwrap();
+
+    // Streaming automatic peak measurement (`PixelPlan::convert`):
+    let sdr_auto = PixelPlan::convert(&hdr.as_view(), PixelFormat::RGB8_SRGB, &policy).unwrap();
+    assert_eq!(sdr_auto.as_view().row_as::<[u8; 3]>(0).unwrap()[3][0], 255);
+
+    for y in 0..2 {
+        let r_buf = sdr.as_view().row_as::<[u8; 3]>(y).unwrap();
+        let r_mut = dst_buf.as_view().row_as::<[u8; 3]>(y).unwrap();
+        assert_eq!(r_buf, r_mut);
+        assert_eq!(r_buf[0], [0, 0, 0]);
+        assert!(r_buf[1][0] > 100 && r_buf[1][0] < 160);
+        assert!((220..=238).contains(&r_buf[2][0]));
+        assert!(r_buf[3][0] >= 253);
+    }
 }
