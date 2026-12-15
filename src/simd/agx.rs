@@ -14,8 +14,8 @@ use magetypes::simd::{backends::F32x16Backend, generic::f32x16};
 use crate::AgxLook;
 
 const MIN_EV: f32 = -12.47393;
-const MAX_EV: f32 = 4.026069;
-const RECIP_EV: f32 = 1.0 / (MAX_EV - MIN_EV);
+pub(crate) const AGX_MAX_EV: f32 = 4.026069;
+const RECIP_EV: f32 = 1.0 / (AGX_MAX_EV - MIN_EV);
 
 const LOG2: u128 = LogfOptions::new().caller().assume_in_bounds().bits();
 const UNIT_POWER: PowfOptions = PowfOptions::new()

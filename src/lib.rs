@@ -218,6 +218,7 @@ extern crate alloc;
 
 whereat::define_at_crate_info!();
 
+mod agx_display;
 mod bt2408;
 mod bt2446b;
 mod bt2446c;
@@ -235,6 +236,7 @@ pub mod experimental;
 
 pub use zenpixels::{DiffuseWhite, Nits, Primaries};
 
+pub use agx_display::{AgxDisplay, AgxDisplayError};
 pub use bt2408::{Bt2408, EetfSpace};
 /// Spec alias for [`Bt2408`] (ITU-R BT.2390-12 §5.4.1 / BT.2408 Annex 5).
 pub type Bt2390 = Bt2408;
