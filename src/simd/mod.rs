@@ -6,7 +6,8 @@
 //! strips (`map_rgba_strip`), `map_row`, `map_into`, and `zenpixels-convert` DI.
 //! Respects `#![forbid(unsafe_code)]`.
 
-use archmage::incant;
+use archmage::{attune, attuned, incant};
+use magetypes::simd::{backends::F32x8Backend, generic::f32x8};
 
 mod agx;
 pub(crate) use agx::agx_strip;
@@ -35,7 +36,13 @@ pub(crate) fn hable_strip(strip: &mut [[f32; 3]]) {
 
 #[inline]
 pub(crate) fn aces_ap1_strip(strip: &mut [[f32; 3]]) {
-    incant!(aces_tier(strip), [v4, v3, neon, wasm128, scalar]);
+    let (blocks, tail) = strip.as_chunks_mut::<8>();
+    if !blocks.is_empty() {
+        aces_blocks(blocks);
+    }
+    for pixel in tail {
+        *pixel = crate::curves::aces_ap1(*pixel);
+    }
 }
 
 // ============================================================================
@@ -126,12 +133,77 @@ fn hable_tier(token: Token, data: &mut [f32]) {
 }
 
 // ============================================================================
-// ACES AP1 — cross-channel matrix, processed per-pixel inside tier context.
+// ACES AP1 — packed RGB to planar vectors and back.
 // ============================================================================
 
-#[archmage::magetypes(define(f32x8), v4(cfg(avx512)), v3, neon, wasm128, scalar)]
-fn aces_tier(_token: Token, strip: &mut [[f32; 3]]) {
-    for px in strip.iter_mut() {
-        *px = crate::curves::aces_ap1(*px);
+fn aces_blocks(blocks: &mut [[[f32; 3]; 8]]) {
+    attuned!(aces_tier(blocks), [v3, neon, wasm128, scalar]);
+}
+
+#[attune(_v3_t, _neon_t, _wasm128_t, _scalar_t, define(f32x8))]
+fn aces_tier(token: Token, blocks: &mut [[[f32; 3]; 8]]) {
+    for block in blocks {
+        let (packed, _) = block.as_flattened_mut().as_chunks_mut::<8>();
+        let [r, g, b] =
+            f32x8::deinterleave_3ch(core::array::from_fn(|i| f32x8::load_t(token, &packed[i])));
+        let r_fit = aces_fit(aces_dot([r, g, b], [0.59719, 0.35458, 0.04823]));
+        let g_fit = aces_fit(aces_dot([r, g, b], [0.07600, 0.90834, 0.01566]));
+        let b_fit = aces_fit(aces_dot([r, g, b], [0.02840, 0.13383, 0.83777]));
+        let fit = [r_fit, g_fit, b_fit];
+        let one = f32x8::splat_t(token, 1.0);
+        let output = f32x8::interleave_3ch([
+            aces_dot(fit, [1.60475, -0.53108, -0.07367]).min(one),
+            aces_dot(fit, [-0.10208, 1.10813, -0.00605]).min(one),
+            aces_dot(fit, [-0.00327, -0.07276, 1.07602]).min(one),
+        ]);
+        for (value, dest) in output.into_iter().zip(packed) {
+            value.store(dest);
+        }
+    }
+}
+
+#[inline(always)]
+fn aces_dot<T: F32x8Backend>([r, g, b]: [f32x8<T>; 3], [cr, cg, cb]: [f32; 3]) -> f32x8<T> {
+    let splat = |coefficient| f32x8::splat_t(r.token(), coefficient);
+    r * splat(cr) + g * splat(cg) + b * splat(cb)
+}
+
+#[inline(always)]
+fn aces_fit<T: F32x8Backend>(v: f32x8<T>) -> f32x8<T> {
+    let splat = |coefficient| f32x8::splat_t(v.token(), coefficient);
+    // Propagate invalid matrix results to the final clamp, which maps them to 1.
+    let limit = 1_152_921_504_606_846_976.0;
+    let x = v.maximum(splat(-limit)).minimum(splat(limit));
+    (x * (x + splat(0.0245786)) - splat(0.000090537))
+        / (x * (x * splat(0.983729) + splat(0.432951)) + splat(0.238081))
+}
+
+#[cfg(test)]
+#[test]
+fn aces_packed_matches_direct_bits() {
+    let mut seed = 1u32;
+    let mut pixels = [[0.0; 3]; 1031];
+    for channel in pixels.as_flattened_mut() {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        *channel = if seed & 1 == 0 {
+            (seed >> 12) as f32 * (1.0 / 131072.0)
+        } else {
+            f32::from_bits(seed)
+        };
+    }
+    pixels[..4].copy_from_slice(&[
+        [f32::INFINITY, f32::NEG_INFINITY, 0.0],
+        [0.18, f32::NAN, -0.0],
+        [f32::from_bits(0x7f80_0001), 0.18, 1.0],
+        [f32::MAX, -f32::MAX, 1.0],
+    ]);
+    let expected = pixels.map(crate::curves::aces_ap1);
+    aces_ap1_strip(&mut pixels);
+    for (i, (actual, expected)) in pixels.into_iter().zip(expected).enumerate() {
+        assert_eq!(
+            actual.map(f32::to_bits),
+            expected.map(f32::to_bits),
+            "pixel {i}"
+        );
     }
 }
