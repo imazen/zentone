@@ -9,29 +9,33 @@
 
 ## summary
 #
-#   inherent methods                            8
-#   trait roster entries (type × trait)        27
+#   inherent methods                           10
+#   trait roster entries (type × trait)        30
 #
 # per-module pub lines:
-#   (root)                            4
+#   (root)                            6
 #   curves                            2
 #   experimental                      2
 
-## items (8 lines)
+## items (10 lines)
 
 pub fn AgxDisplayError::assert_fields_are_eq(&self)
+pub fn AgxLookError::assert_fields_are_eq(&self)
 pub fn Bt2446BPipelineManaged::assert_fields_are_eq(&self)
 pub fn EetfSpace::assert_fields_are_eq(&self)
 pub fn FilmicSpline::apply_spline(&self, f32) -> f32
+pub fn ToneMapSpace::assert_fields_are_eq(&self)
 pub fn curves::AgxLook::assert_fields_are_eq(&self)
 pub fn curves::ToneMapCurve::assert_fields_are_eq(&self)
 pub fn experimental::DisplayEotf::assert_fields_are_eq(&self)
 pub fn experimental::Error::assert_fields_are_eq(&self)
 
-## trait impls (27 types)
+## trait impls (30 types)
 
+AgxCustomLook: TrivialClone
 AgxDisplay: TrivialClone
 AgxDisplayError: TrivialClone
+AgxLookError: TrivialClone
 AnchoredCurve: TrivialClone
 Bt2408: TrivialClone
 Bt2408PipelineManaged: TrivialClone
@@ -45,6 +49,7 @@ FilmicSplineConfig: TrivialClone
 FilmicSplinePipelineManaged: TrivialClone
 Mobius: TrivialClone
 MobiusPipelineManaged: TrivialClone
+ToneMapSpace: TrivialClone
 curves::AgxLook: TrivialClone
 curves::ToneMapCurve: TrivialClone
 experimental::Aces2Config: TrivialClone

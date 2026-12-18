@@ -219,6 +219,8 @@ extern crate alloc;
 whereat::define_at_crate_info!();
 
 mod agx_display;
+#[cfg(feature = "custom-agx")]
+mod agx_look;
 mod bt2408;
 mod bt2446b;
 mod bt2446c;
@@ -230,6 +232,8 @@ mod math;
 mod mobius;
 mod simd;
 mod tone_map;
+#[cfg(feature = "tone-map-spaces")]
+mod tone_map_space;
 
 #[cfg(feature = "experimental")]
 pub mod experimental;
@@ -237,6 +241,8 @@ pub mod experimental;
 pub use zenpixels::{DiffuseWhite, Nits, Primaries};
 
 pub use agx_display::{AgxDisplay, AgxDisplayError};
+#[cfg(feature = "custom-agx")]
+pub use agx_look::{AgxCustomLook, AgxLookError};
 pub use bt2408::{Bt2408, EetfSpace};
 /// Spec alias for [`Bt2408`] (ITU-R BT.2390-12 §5.4.1 / BT.2408 Annex 5).
 pub type Bt2390 = Bt2408;
@@ -251,3 +257,5 @@ pub use curves::{AgxLook, ToneMapCurve};
 pub use filmic_spline::{FilmicSpline, FilmicSplineConfig};
 pub use mobius::{DEFAULT_MOBIUS_KNEE, Mobius};
 pub use tone_map::ToneMap;
+#[cfg(feature = "tone-map-spaces")]
+pub use tone_map_space::ToneMapSpace;

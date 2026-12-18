@@ -200,6 +200,9 @@ Production dependencies: `zenpixels`, `zenpixels-convert`, `linear-srgb`, `archm
 
 - `std` (default) — passes through to `linear-srgb`, `zenpixels`, `zenpixels-convert`, `archmage`, `magetypes`, `magemath`, and `whereat`.
 - `avx512` (default) — enables the AVX-512 (`v4`) tier in the SIMD dependencies. Disable to fall back to AVX2 as the top tier.
+- `custom-agx` — adds `AgxLook::Custom(AgxCustomLook)` with per-channel slope, offset, power, and saturation for SDR AgX and `AgxDisplay`.
+- `tone-map-spaces` — adds RGB and Yrg selection for `RowPlan` and `PixelPlan`. Pass `ToneMapSpace::Yrg.with_mapper(mapper)` to `ConvertPolicy::with_tone_mapper` to map luminance while preserving chromaticity. Select RGB for the curve's built-in color rendering.
+- `jzazbz` — adds JzAzBz to `ToneMapSpace`, using the perceptual conversions in `zenpixels-convert`.
 - `experimental` — opt-in. Adds `Aces2OutputTransform`, `Aces2DisplayTransform`, `aces` (ACEScct/ACEScc, ASC CDL, ACES 1.3 RGC), `AdaptiveTonemapper`, `StreamingTonemapper`, `ProfileToneCurve`, and `detect_standard`. APIs may change without semver bumps until stabilized.
 
 ## Compatibility

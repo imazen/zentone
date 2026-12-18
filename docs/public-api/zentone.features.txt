@@ -1,5 +1,5 @@
 # zentone public API — additions from non-default features
-# features: avx512,experimental,std
+# features: avx512,custom-agx,experimental,jzazbz,std,tone-map-spaces
 # (regenerated on every `cargo test` by zenutils-apidoc; ZEN_API_DOC=check verifies, =off skips).
 # Encodings: crate-name prefix stripped; auto traits collapse to a
 # count + exceptions; trait impls collapse to one roster line per
@@ -10,21 +10,23 @@
 ## summary
 #
 #   pub modules                                 4
-#   pub types (struct/enum/trait/alias)        22
+#   pub types (struct/enum/trait/alias)        25
 #   pub consts/statics                         34
 #   free functions                             21
-#   inherent methods                           58
+#   inherent methods                           60
 #   struct fields                              53
-#   enum variants                              17
-#   trait roster entries (type × trait)        67
-#   auto-trait-complete types                  19
+#   enum variants                              23
+#   trait roster entries (type × trait)        86
+#   auto-trait-complete types                  22
 #
 # per-module pub lines:
-#   (root)                            2
+#   (root)                           12
+#   curves                            1
 #   experimental                    207
 
-## items (193 lines)
+## items (204 lines)
 
+pub curves::AgxLook::Custom(AgxCustomLook)
 pub mod experimental
 pub mod experimental::aces
 pub struct experimental::aces::AscCdl [also: experimental::aces_encodings]
@@ -218,9 +220,22 @@ pub fn experimental::StreamingTonemapper::rows_ready(&self) -> u32
 pub const experimental::ACES_OUTPUT_TRANSFORM_IDS: [&str; 54]
 pub const experimental::DCDM_LINEAR_SCALE: f32
 pub type experimental::Result<T> = core::result::Result<T, whereat::at::At<experimental::Error>>
+pub AgxLook::Custom(AgxCustomLook)
+#[non_exhaustive] pub enum AgxLookError
+pub AgxLookError::InvalidParameters
+#[non_exhaustive] pub enum ToneMapSpace
+pub ToneMapSpace::Jzazbz
+pub ToneMapSpace::Rgb
+pub ToneMapSpace::Yrg
+pub fn ToneMapSpace::with_mapper(self, alloc::sync::Arc<dyn zenpixels_convert::tonemap::tone_mapper::ToneMapper>) -> alloc::sync::Arc<dyn zenpixels_convert::tonemap::tone_mapper::ToneMapper>
+pub struct AgxCustomLook
+pub fn AgxCustomLook::new([f32; 3], [f32; 3], [f32; 3], [f32; 3]) -> core::result::Result<Self, whereat::at::At<AgxLookError>>
 
-## trait impls (20 types)
+## trait impls (23 types)
 
+AgxCustomLook: Clone, Copy, Debug, Default, Eq, PartialEq
+AgxLookError: Clone, Copy, Debug, Display, Eq, Error, PartialEq
+ToneMapSpace: Clone, Copy, Debug, Default, Eq, PartialEq
 experimental::Aces2Config: Clone, Copy, Debug, Default, PartialEq
 experimental::Aces2DisplayEncoding: Clone, Copy, Debug, Default, PartialEq
 experimental::Aces2DisplayTransform: Clone, Debug, ToneMap
@@ -244,4 +259,4 @@ experimental::detect::DetectedParams: Clone, Debug
 
 ## auto traits
 
-19 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+22 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe

@@ -53,6 +53,10 @@ std = [
 # AVX-512 tier for x86-64-v4 — gates the v4 magetypes path through to
 # the SIMD dependencies via their `avx512` features.
 avx512 = ["archmage/avx512", "magetypes/avx512", "magemath/avx512", "zenpixels-convert/avx512"]
+# User-defined AgX looks and optional tone-mapping spaces.
+custom-agx = []
+tone-map-spaces = []
+jzazbz = ["tone-map-spaces", "zenpixels-convert/perceptual"]
 # Dev-only: enables archmage/testable_dispatch so benches/tier_isolation.rs can
 # disable the baseline SIMD token (NEON on aarch64) and measure a real scalar
 # arm. Never enable in a published build.
