@@ -10,7 +10,7 @@ use archmage::{attune, attuned, incant};
 use magetypes::simd::{backends::F32x8Backend, generic::f32x8};
 
 mod agx;
-pub(crate) use agx::agx_strip;
+pub(crate) use agx::{AGX_MAX_EV, agx_strip};
 
 pub(crate) mod curves;
 

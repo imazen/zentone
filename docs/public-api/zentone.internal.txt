@@ -9,22 +9,29 @@
 
 ## summary
 #
-#   inherent methods                            3
-#   trait roster entries (type × trait)        25
+#   inherent methods                            8
+#   trait roster entries (type × trait)        27
 #
 # per-module pub lines:
-#   (root)                            1
-#   curves                            1
-#   experimental                      1
+#   (root)                            4
+#   curves                            2
+#   experimental                      2
 
-## items (3 lines)
+## items (8 lines)
 
+pub fn AgxDisplayError::assert_fields_are_eq(&self)
+pub fn Bt2446BPipelineManaged::assert_fields_are_eq(&self)
+pub fn EetfSpace::assert_fields_are_eq(&self)
 pub fn FilmicSpline::apply_spline(&self, f32) -> f32
+pub fn curves::AgxLook::assert_fields_are_eq(&self)
 pub fn curves::ToneMapCurve::assert_fields_are_eq(&self)
+pub fn experimental::DisplayEotf::assert_fields_are_eq(&self)
 pub fn experimental::Error::assert_fields_are_eq(&self)
 
-## trait impls (25 types)
+## trait impls (27 types)
 
+AgxDisplay: TrivialClone
+AgxDisplayError: TrivialClone
 AnchoredCurve: TrivialClone
 Bt2408: TrivialClone
 Bt2408PipelineManaged: TrivialClone
