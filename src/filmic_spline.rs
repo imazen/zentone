@@ -451,10 +451,7 @@ impl ToneMap for FilmicSpline {
 
     fn map_strip(&self, strip: &mut [[f32; 3]]) {
         let params = self.simd_params();
-        archmage::incant!(
-            crate::simd::curves::filmic_spline_tier(strip, &params),
-            [v3, neon, wasm128, scalar]
-        );
+        crate::simd::curves::filmic_spline_strip(strip, &params);
     }
 }
 

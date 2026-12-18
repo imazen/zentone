@@ -6,6 +6,11 @@
 //! bit-exact parity across single-pixel `map_rgb`, partial tails, full strips,
 //! RGBA strips, `map_row`, `map_into`, and `zenpixels-convert` DI.
 
+use archmage::{attune, attuned};
+use magemath::SimdMath;
+use magemath::expf::{ExpfDomain, ExpfOptions};
+use magemath::logf::LogfOptions;
+
 use crate::filmic_spline::FILMIC_RATIO_LIMIT;
 use crate::math::sqrtf;
 
@@ -510,8 +515,37 @@ pub(crate) struct FilmicSimdParams {
     pub luma: [f32; 3],
 }
 
-#[archmage::magetypes(define(f32x8), v3, neon, wasm128, scalar)]
-pub(crate) fn filmic_spline_tier(token: Token, row: &mut [[f32; 3]], p: &FilmicSimdParams) {
+pub(crate) fn filmic_spline_strip(row: &mut [[f32; 3]], p: &FilmicSimdParams) {
+    let (blocks, tail) = row.as_chunks_mut::<8>();
+    if !blocks.is_empty() {
+        filmic_spline_blocks(blocks, p);
+    }
+    if !tail.is_empty() {
+        filmic_spline_tail(tail, p);
+    }
+}
+
+#[inline(never)]
+fn filmic_spline_tail(tail: &mut [[f32; 3]], p: &FilmicSimdParams) {
+    let mut block = [[0.0; 3]; 8];
+    block[..tail.len()].copy_from_slice(tail);
+    filmic_spline_blocks(core::slice::from_mut(&mut block), p);
+    tail.copy_from_slice(&block[..tail.len()]);
+}
+
+fn filmic_spline_blocks(blocks: &mut [[[f32; 3]; 8]], p: &FilmicSimdParams) {
+    attuned!(filmic_spline_tier(blocks, p), [v3, neon, wasm128, scalar]);
+}
+
+const FILMIC_LOG: u128 = LogfOptions::new().caller().assume_in_bounds().bits();
+const FILMIC_DECAY: u128 = ExpfOptions::new()
+    .caller()
+    .domain(ExpfDomain::NonPositive)
+    .assume_in_bounds()
+    .bits();
+
+#[attune(_v3_t, _neon_t, _wasm128_t, _scalar_t, define(f32x8))]
+fn filmic_spline_tier(token: Token, blocks: &mut [[[f32; 3]; 8]], p: &FilmicSimdParams) {
     let zero = f32x8::zero_t(token);
     let one = f32x8::splat_t(token, 1.0);
     let lr = f32x8::splat_t(token, p.luma[0]);
@@ -551,18 +585,13 @@ pub(crate) fn filmic_spline_tier(token: Token, row: &mut [[f32; 3]], p: &FilmicS
     let pos_max = f32x8::splat_t(token, f32::MAX);
     let neg_max = f32x8::splat_t(token, -f32::MAX);
 
-    for chunk in row.chunks_mut(8) {
-        let mut ra = [0.0_f32; 8];
-        let mut ga = [0.0_f32; 8];
-        let mut ba = [0.0_f32; 8];
-        for (i, px) in chunk.iter().enumerate() {
-            ra[i] = px[0];
-            ga[i] = px[1];
-            ba[i] = px[2];
-        }
-        let r = f32x8::load_t(token, &ra).max(neg_max).min(pos_max);
-        let g = f32x8::load_t(token, &ga).max(neg_max).min(pos_max);
-        let b = f32x8::load_t(token, &ba).max(neg_max).min(pos_max);
+    for block in blocks {
+        let (packed, _) = block.as_flattened_mut().as_chunks_mut::<8>();
+        let [r, g, b] =
+            f32x8::deinterleave_3ch(core::array::from_fn(|i| f32x8::load_t(token, &packed[i])));
+        let r = r.max(neg_max).min(pos_max);
+        let g = g.max(neg_max).min(pos_max);
+        let b = b.max(neg_max).min(pos_max);
 
         let norm0 = (lr * r + lg * g + lb * b).max(norm_floor).min(pos_max);
         let inv_norm = one / norm0;
@@ -575,24 +604,24 @@ pub(crate) fn filmic_spline_tier(token: Token, row: &mut [[f32; 3]], p: &FilmicS
         rg = f32x8::blend(neg_mask, rg - min_ratio, rg);
         rb = f32x8::blend(neg_mask, rb - min_ratio, rb);
 
-        let log2_norm = (norm0 * inv_grey).log2_midp();
+        let log2_norm = (norm0 * inv_grey).min_fast(pos_max).log2::<FILMIC_LOG>();
         let shaped = ((log2_norm - black_src) * inv_dyn).max(zero).min(one);
 
         let z_toe = -shaped * shaped * inv_sigma_toe * sat2 * inv_ln2;
         let z_sh = -(one - shaped) * (one - shaped) * inv_sigma_shoulder * sat2 * inv_ln2;
-        let key_toe = z_toe.exp2_midp();
-        let key_sh = z_sh.exp2_midp();
+        let key_toe = z_toe.exp2::<FILMIC_DECAY>();
+        let key_sh = z_sh.exp2::<FILMIC_DECAY>();
         let desat = sat - (key_toe + key_sh) * sat;
 
         let xi_toe = lat_min - shaped;
-        let rat_toe = xi_toe * (xi_toe * m2_toe + one);
+        let rat_toe = xi_toe * xi_toe.mul_add_fused(m2_toe, one);
         let toe_branch = m4_toe - m1_toe * rat_toe / (rat_toe + m3_toe);
 
         let xi_sh = shaped - lat_max;
-        let rat_sh = xi_sh * (xi_sh * m2_shoulder + one);
+        let rat_sh = xi_sh * xi_sh.mul_add_fused(m2_shoulder, one);
         let sh_branch = m4_shoulder + m1_shoulder * rat_sh / (rat_sh + m3_shoulder);
 
-        let lin_branch = m1_lin + shaped * m2_lin;
+        let lin_branch = shaped.mul_add_fused(m2_lin, m1_lin);
 
         let in_toe = shaped.simd_lt(lat_min);
         let in_sh = shaped.simd_gt(lat_max);
@@ -600,23 +629,19 @@ pub(crate) fn filmic_spline_tier(token: Token, row: &mut [[f32; 3]], p: &FilmicS
         let mapped = f32x8::blend(in_toe, toe_branch, mid).max(zero).min(one);
 
         let one_minus_desat = one - desat;
-        let r_out = ((rr + (one - rr) * one_minus_desat) * mapped)
+        let r_out = ((one - rr).mul_add_fused(one_minus_desat, rr) * mapped)
             .max(zero)
             .min(one);
-        let g_out = ((rg + (one - rg) * one_minus_desat) * mapped)
+        let g_out = ((one - rg).mul_add_fused(one_minus_desat, rg) * mapped)
             .max(zero)
             .min(one);
-        let b_out = ((rb + (one - rb) * one_minus_desat) * mapped)
+        let b_out = ((one - rb).mul_add_fused(one_minus_desat, rb) * mapped)
             .max(zero)
             .min(one);
 
-        let or_arr = r_out.to_array();
-        let og_arr = g_out.to_array();
-        let ob_arr = b_out.to_array();
-        for (i, px) in chunk.iter_mut().enumerate() {
-            px[0] = or_arr[i];
-            px[1] = og_arr[i];
-            px[2] = ob_arr[i];
+        let output = f32x8::interleave_3ch([r_out, g_out, b_out]);
+        for (value, dest) in output.into_iter().zip(packed) {
+            value.store(dest);
         }
     }
 }
