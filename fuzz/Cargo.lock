@@ -315,6 +315,7 @@ dependencies = [
  "how-far",
  "libm",
  "linear-srgb",
+ "magemath",
  "magetypes",
  "whereat",
  "zenpixels",

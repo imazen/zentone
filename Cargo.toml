@@ -45,13 +45,14 @@ std = [
     "linear-srgb/std",
     "archmage/std",
     "magetypes/std",
+    "magemath/std",
     "zenpixels/std",
     "zenpixels-convert/std",
     "whereat/std",
 ]
 # AVX-512 tier for x86-64-v4 — gates the v4 magetypes path through to
-# archmage/magetypes/zenpixels-convert via their `avx512` features.
-avx512 = ["archmage/avx512", "magetypes/avx512", "zenpixels-convert/avx512"]
+# the SIMD dependencies via their `avx512` features.
+avx512 = ["archmage/avx512", "magetypes/avx512", "magemath/avx512", "zenpixels-convert/avx512"]
 # Dev-only: enables archmage/testable_dispatch so benches/tier_isolation.rs can
 # disable the baseline SIMD token (NEON on aarch64) and measure a real scalar
 # arm. Never enable in a published build.
@@ -70,6 +71,7 @@ whereat = { version = "0.1.5", default-features = false }
 libm = { version = "0.2.16", default-features = false }
 archmage = { version = "0.9.33", default-features = false, features = ["macros"] }
 magetypes = { version = "0.9.33", default-features = false }
+magemath = { version = "0.1.1", default-features = false }
 
 [dev-dependencies]
 image = { version = "0.25.10", default-features = false, features = ["png"] }

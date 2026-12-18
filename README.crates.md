@@ -183,14 +183,16 @@ Curves that use luminance weights take typed [`Primaries`] (`Primaries::Bt709`, 
 
 SIMD dispatch goes through [`archmage`](https://docs.rs/archmage) and [`magetypes`](https://docs.rs/magetypes). The `#[archmage::magetypes(...)]` macro generates per-tier kernels (AVX-512 → AVX2 → NEON → WASM-SIMD → scalar) from a single source body and dispatches at runtime via CPU capability tokens.
 
-Production dependencies: `zenpixels`, `zenpixels-convert`, `linear-srgb`, `archmage`, `magetypes`, `libm`, `how-far`, `whereat`.
+AgX uses Magemath for its logarithm and fixed powers.
+
+Production dependencies: `zenpixels`, `zenpixels-convert`, `linear-srgb`, `archmage`, `magetypes`, `magemath`, `libm`, `how-far`, `whereat`.
 
 `#![forbid(unsafe_code)]`. `no_std + alloc` is supported by default; `std` is opt-in for ergonomics. Tested on `thumbv7em-none-eabihf` for `no_std` integrity.
 
 ## Features
 
-- `std` (default) — passes through to `linear-srgb`, `zenpixels-convert`, `archmage`, and `magetypes`.
-- `avx512` (default) — gates the AVX-512 (`v4`) magetypes tier in `archmage` and `magetypes`. Disable to fall back to AVX2 as the top tier.
+- `std` (default) — passes through to `linear-srgb`, `zenpixels`, `zenpixels-convert`, `archmage`, `magetypes`, `magemath`, and `whereat`.
+- `avx512` (default) — enables the AVX-512 (`v4`) tier in the SIMD dependencies. Disable to fall back to AVX2 as the top tier.
 - `experimental` — opt-in. Adds `Aces2OutputTransform`, `Aces2DisplayTransform`, `aces` (ACEScct/ACEScc, ASC CDL, ACES 1.3 RGC), `AdaptiveTonemapper`, `StreamingTonemapper`, `ProfileToneCurve`, and `detect_standard`. APIs may change without semver bumps until stabilized.
 
 ## Compatibility
