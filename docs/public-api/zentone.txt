@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zentone.txt 201 lines (supported surface) | zentone.features.txt 214 added (features: avx512,experimental,std) | zentone.internal.txt 35 lines (35 hidden + 0 excluded-feature)
+# files: zentone.txt 201 lines (supported surface) | zentone.features.txt 228 added (features: avx512,custom-agx,experimental,jzazbz,std,tone-map-spaces) | zentone.internal.txt 40 lines (40 hidden + 0 excluded-feature)
 # arch-unique surface: (none — portable on every target)
 
 ## summary

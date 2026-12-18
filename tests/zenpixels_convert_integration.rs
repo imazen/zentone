@@ -666,3 +666,105 @@ fn pixel_plan_converts_whole_hdr_pixel_view_to_sdr_buf_and_view_mut() {
         assert!(r_buf[3][0] >= 253);
     }
 }
+
+#[cfg(feature = "custom-agx")]
+#[test]
+fn custom_agx_look_is_used_for_sdr_conversion_and_hdr_rendering() {
+    use zentone::{AgxCustomLook, AgxDisplay, ToneMap};
+
+    let white = DiffuseWhite::BT2408;
+    let peak = nits(1000.0);
+    let look = AgxLook::Custom(
+        AgxCustomLook::new([1.0, 0.85, 0.7], [0.025, 0.0, 0.0], [1.0; 3], [1.0; 3]).unwrap(),
+    );
+    let curve = ToneMapCurve::Agx(look);
+    assert_eq!(ToneMapper::name(&curve), "agx-custom");
+    let scene_white = [1.0; 3];
+    let display = AgxDisplay::new(look, white, peak).unwrap();
+    assert_eq!(
+        display.map_rgb(scene_white).map(f32::to_bits),
+        curve.map_rgb(scene_white).map(f32::to_bits)
+    );
+    assert!(display.map_rgb([64.0; 3])[0] > 1.0);
+
+    let render = |look| {
+        let plan = RowPlan::build(
+            PixelFormat::RGB16_BT2100_PQ,
+            PixelFormat::RGB8_SRGB,
+            &sdr_policy().with_tone_mapper(Arc::new(ToneMapCurve::Agx(look))),
+            Some(peak),
+        )
+        .unwrap();
+        let mut dst = [0u8; 3];
+        plan.convert_row(&pq_u16_ramp_bytes(&[203.0]), &mut dst, 1)
+            .unwrap();
+        dst
+    };
+    let custom = render(look);
+    assert!(custom[0] > custom[2]);
+    assert_ne!(custom, render(AgxLook::Default));
+}
+
+#[cfg(feature = "tone-map-spaces")]
+#[test]
+fn selectable_tone_mapping_spaces_work_in_row_and_pixel_plans() {
+    use zentone::ToneMapSpace;
+
+    const WIDTH: u32 = 67;
+    let src = PixelFormat::RGB16_BT2100_PQ;
+    let dst = PixelFormat::RGB16_SRGB
+        .with_primaries(Primaries::Bt2020)
+        .unwrap();
+    let mut hdr = PixelBuf::new_raw_zeroed(WIDTH, 2, src.clone()).unwrap();
+    let neutral = [nits_to_pq_u16(100.0); 3];
+    let color = [350.0, 170.0, 100.0].map(nits_to_pq_u16);
+    for row in hdr.as_view_mut().rows_as_mut::<[u16; 3]>().unwrap() {
+        row.fill(color);
+        row[0] = neutral;
+    }
+
+    let peak = nits(1000.0);
+    let mapper: Arc<dyn ToneMapper> = Arc::new(ToneMapCurve::Narkowicz);
+    assert!(Arc::ptr_eq(
+        &mapper,
+        &ToneMapSpace::Rgb.with_mapper(Arc::clone(&mapper))
+    ));
+    let mut results = Vec::new();
+    let spaces = [
+        (ToneMapSpace::Rgb, mapper.name()),
+        (ToneMapSpace::Yrg, "yrg"),
+    ];
+    #[cfg(feature = "jzazbz")]
+    let spaces = spaces.into_iter().chain([(ToneMapSpace::Jzazbz, "jzazbz")]);
+    for (space, name) in spaces {
+        let wrapped = space.with_mapper(Arc::clone(&mapper));
+        assert_eq!(wrapped.name(), name);
+        let policy = sdr_policy().with_tone_mapper(wrapped);
+        let row_plan = RowPlan::build(src.clone(), dst.clone(), &policy, Some(peak)).unwrap();
+        let image = PixelPlan::convert_with_peak(
+            &hdr.as_view(),
+            dst.clone(),
+            &policy,
+            PeakSource::Fixed(peak),
+        )
+        .unwrap();
+        let image_view = image.as_view();
+        let mut row_bytes = [0; WIDTH as usize * 6];
+        for y in 0..2 {
+            row_plan
+                .convert_row(hdr.as_view().row(y), &mut row_bytes, WIDTH)
+                .unwrap();
+            assert_eq!(row_bytes, image_view.row(y));
+        }
+        let row = image_view.row_as::<[u16; 3]>(0).unwrap();
+        assert_eq!(row[1], row[66]);
+        results.push((row[0], row[1]));
+    }
+    assert!(results.iter().all(|(grey, _)| *grey == results[0].0));
+    assert_ne!(results[0].1, results[1].1);
+    #[cfg(feature = "jzazbz")]
+    {
+        assert_ne!(results[0].1, results[2].1);
+        assert_ne!(results[1].1, results[2].1);
+    }
+}

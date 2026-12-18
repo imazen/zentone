@@ -838,6 +838,8 @@ fn curve_name(curve: ToneMapCurve) -> &'static str {
         ToneMapCurve::Agx(AgxLook::Default) => "agx-default",
         ToneMapCurve::Agx(AgxLook::Punchy) => "agx-punchy",
         ToneMapCurve::Agx(AgxLook::Golden) => "agx-golden",
+        #[cfg(feature = "custom-agx")]
+        ToneMapCurve::Agx(AgxLook::Custom(_)) => "agx-custom",
         ToneMapCurve::Clamp => "clamp",
     }
 }

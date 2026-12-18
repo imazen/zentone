@@ -106,6 +106,8 @@ trait AgxVector: SimdMath + Add<Output = Self> + Sub<Output = Self> + Mul<Output
     fn max(self, bound: Self) -> Self;
     fn min(self, bound: Self) -> Self;
     fn mul_add(self, factor: Self, addend: Self) -> Self;
+    #[cfg(feature = "custom-agx")]
+    fn look_power(self, exponent: f32) -> Self;
 }
 
 impl<T: F32x8Backend> AgxVector for f32x8<T>
@@ -132,6 +134,13 @@ where
     #[inline(always)]
     fn mul_add(self, factor: Self, addend: Self) -> Self {
         self.mul_add_fused(factor, addend)
+    }
+    #[cfg(feature = "custom-agx")]
+    fn look_power(self, exponent: f32) -> Self {
+        Self::from_array_t(
+            self.token(),
+            self.to_array().map(|base| look_power(base, exponent)),
+        )
     }
 }
 
@@ -160,6 +169,13 @@ where
     #[inline(always)]
     fn mul_add(self, factor: Self, addend: Self) -> Self {
         self.mul_add_fused(factor, addend)
+    }
+    #[cfg(feature = "custom-agx")]
+    fn look_power(self, exponent: f32) -> Self {
+        Self::from_array_t(
+            self.token(),
+            self.to_array().map(|base| look_power(base, exponent)),
+        )
     }
 }
 
@@ -231,6 +247,8 @@ fn agx_block<V: AgxVector>([r, g, b]: [V; 3], look: AgxLook) -> [V; 3] {
             ],
             1.3,
         ),
+        #[cfg(feature = "custom-agx")]
+        AgxLook::Custom(look) => custom_look([r, g, b], look),
     };
 
     // Blender AgX outset matrix in OCIO row order.
@@ -248,6 +266,43 @@ fn agx_block<V: AgxVector>([r, g, b]: [V; 3], look: AgxLook) -> [V; 3] {
             [-0.146557417106601, -0.108284058788469, 1.25484147589507],
         )),
     ]
+}
+
+#[cfg(feature = "custom-agx")]
+const LOOK_LIMIT: f32 = f32::MAX / 16.0;
+
+#[cfg(feature = "custom-agx")]
+#[inline(never)]
+fn look_power(base: f32, exponent: f32) -> f32 {
+    if exponent == 1.0 {
+        return base;
+    }
+    crate::math::powf(base, exponent).min(LOOK_LIMIT)
+}
+
+#[cfg(feature = "custom-agx")]
+fn custom_look<V: AgxVector>(rgb: [V; 3], look: crate::AgxCustomLook) -> [V; 3] {
+    let adjusted = core::array::from_fn(|i| {
+        let v = rgb[i];
+        v.mul_add(v.splat(look.slope[i]), v.splat(look.offset[i]))
+            .positive_or_zero()
+            .min(v.splat(LOOK_LIMIT))
+            .look_power(look.power[i])
+    });
+    let luma = dot(adjusted, [0.2126, 0.7152, 0.0722]);
+    core::array::from_fn(|i| {
+        let v = adjusted[i];
+        let saturation = look.saturation[i];
+        if saturation == 1.0 {
+            v
+        } else {
+            // Keep extreme user settings within the finite range of the outset matrix.
+            (v - luma)
+                .mul_add(v.splat(saturation), luma)
+                .max(v.splat(-LOOK_LIMIT))
+                .min(v.splat(LOOK_LIMIT))
+        }
+    })
 }
 
 #[inline(always)]
@@ -272,7 +327,18 @@ fn saturate<V: AgxVector>([r, g, b]: [V; 3], saturation: f32) -> [V; 3] {
 #[cfg(test)]
 #[test]
 fn agx_tiers_match_scalar_bits() {
-    for look in [AgxLook::Default, AgxLook::Punchy, AgxLook::Golden] {
+    let looks = [AgxLook::Default, AgxLook::Punchy, AgxLook::Golden];
+    #[cfg(feature = "custom-agx")]
+    let looks = looks.into_iter().chain([AgxLook::Custom(
+        crate::AgxCustomLook::new(
+            [1.1, 0.9, 0.8],
+            [0.1, -0.05, 0.0],
+            [0.9, 1.3, 2.0],
+            [0.8, 1.1, 1.2],
+        )
+        .unwrap(),
+    )]);
+    for look in looks {
         for len in (0..32).chain(4096..4112) {
             let mut seed = 1u32;
             let mut source = alloc::vec![[0.0f32; 3]; len];

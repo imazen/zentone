@@ -130,7 +130,7 @@ pub fn aces_ap1(rgb: [f32; 3]) -> [f32; 3] {
 // AgX
 // ============================================================================
 
-/// AgX look preset.
+/// AgX look applied between the contrast curve and display encoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum AgxLook {
@@ -140,6 +140,9 @@ pub enum AgxLook {
     Punchy,
     /// Golden: warm tone with reduced blue.
     Golden,
+    /// User-defined slope, offset, power, and saturation per RGB channel.
+    #[cfg(feature = "custom-agx")]
+    Custom(crate::AgxCustomLook),
 }
 
 /// AgX tone mapping (Blender).
@@ -220,7 +223,7 @@ pub enum ToneMapCurve {
     HableFilmic,
     /// ACES AP1 RRT+ODT fit (linear BT.709 primaries).
     AcesAp1,
-    /// AgX (Blender, linear BT.709 primaries) with a named look.
+    /// AgX (Blender, linear BT.709 primaries) with a look.
     Agx(AgxLook),
     /// Clamp to `[0, 1]`.
     Clamp,
