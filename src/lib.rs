@@ -20,11 +20,13 @@
 //!
 //! - **ITU broadcast standards** — [`Bt2408`] (alias [`Bt2390`]: ITU-R
 //!   BT.2390-12 §5.4.1 / BT.2408 Annex 5 PQ-domain Hermite EETF in `Yrgb`,
-//!   `MaxRgb`, `Ictcp`, or `Rgb`), [`Bt2446B`], and [`Bt2446C`], each with
-//!   typed [`Nits`] / [`Primaries`] builders and pipeline-managed descriptors
-//!   ([`Bt2408PipelineManaged`], [`Bt2446BPipelineManaged`],
-//!   [`Bt2446CPipelineManaged`]). BT.2446 Method A lives in
-//!   `zenpixels_convert::Bt2446A` (behind the `bt2446a` feature).
+//!   `MaxRgb`, `Ictcp`, or `Rgb`), [`Bt2446A`] (re-exported from
+//!   `zenpixels-convert` behind the default-on `bt2446a` feature, with unified
+//!   [`ToneMap`] and [`gainmap::LumaToneMap`] impls), [`Bt2446B`], and
+//!   [`Bt2446C`], each with typed [`Nits`] / [`Primaries`] builders and
+//!   pipeline-managed descriptors ([`Bt2408PipelineManaged`],
+//!   [`Bt2446APipelineManaged`], [`Bt2446BPipelineManaged`],
+//!   [`Bt2446CPipelineManaged`]).
 //! - **Display-referred Möbius** — [`Mobius`] (libplacebo's `mobius()`) and
 //!   [`MobiusPipelineManaged`].
 //! - **Filmic spline** — [`FilmicSpline`] / [`FilmicSplineConfig`] /
@@ -200,7 +202,7 @@
 //!
 //! | Goal | Recommended curve |
 //! |---|---|
-//! | Match phone / camera ISP SDR | `zenpixels_convert::Bt2446A` (`bt2446a` feature) |
+//! | Match phone / camera ISP SDR | [`Bt2446A`] (`bt2446a` feature, default-on) |
 //! | Broadcast / reference HDR → SDR | [`Bt2408`] / [`Bt2390`] with [`EetfSpace::Ictcp`] (or `MaxRgb`) |
 //! | Video player parity (mpv / libplacebo) | [`Mobius::pipeline_managed`] (`DEFAULT_MOBIUS_KNEE = 0.30`) |
 //! | Creative filmic roll-off | [`ToneMapCurve::Agx`] (`AgxLook::Default`) or [`FilmicSpline::pipeline_managed`] |
@@ -259,3 +261,5 @@ pub use mobius::{DEFAULT_MOBIUS_KNEE, Mobius};
 pub use tone_map::ToneMap;
 #[cfg(feature = "tone-map-spaces")]
 pub use tone_map_space::ToneMapSpace;
+#[cfg(feature = "bt2446a")]
+pub use zenpixels_convert::tonemap::{Bt2446A, Bt2446APipelineManaged};

@@ -37,6 +37,8 @@ pub struct AgxDisplay {
     display_peak: Nits,
     headroom: f32,
     inv_highlight_ev: f32,
+    exposure_ev: f32,
+    exposure_scale: f32,
 }
 
 /// Invalid display configuration for [AgxDisplay].
@@ -47,6 +49,8 @@ pub enum AgxDisplayError {
     PeakBelowDiffuseWhite,
     /// Peak divided by diffuse white cannot be represented as a finite f32.
     UnrepresentableHeadroom,
+    /// Pre-exposure EV is non-finite or produces a non-finite / non-positive scale.
+    InvalidExposureEv,
 }
 
 impl fmt::Display for AgxDisplayError {
@@ -54,6 +58,9 @@ impl fmt::Display for AgxDisplayError {
         f.write_str(match self {
             Self::PeakBelowDiffuseWhite => "display peak is below diffuse white",
             Self::UnrepresentableHeadroom => "display headroom exceeds the finite f32 range",
+            Self::InvalidExposureEv => {
+                "exposure EV must be finite and map to a positive finite f32 scale"
+            }
         })
     }
 }
@@ -87,7 +94,45 @@ impl AgxDisplay {
             display_peak,
             headroom,
             inv_highlight_ev: 1.0 / (simd::AGX_MAX_EV + crate::math::log2f(headroom)),
+            exposure_ev: 0.0,
+            exposure_scale: 1.0,
         })
+    }
+
+    /// Apply a scene-linear pre-exposure shift in EV stops (`2^exposure_ev`)
+    /// before both the highlight shoulder guide and the AgX curve.
+    ///
+    /// Default is `0.0` EV (unity scale). When combined with
+    /// [`AgxLook::Custom`](crate::AgxLook) carrying its own `exposure_ev`,
+    /// both shifts compose additively in EV.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AgxDisplayError::InvalidExposureEv`] if `exposure_ev` is
+    /// non-finite or `2^exposure_ev` is not a positive finite `f32`.
+    pub fn with_exposure_ev(mut self, exposure_ev: f32) -> Result<Self, At<AgxDisplayError>> {
+        if !exposure_ev.is_finite() {
+            return Err(whereat::at!(AgxDisplayError::InvalidExposureEv));
+        }
+        let scale = crate::math::exp2f(exposure_ev);
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err(whereat::at!(AgxDisplayError::InvalidExposureEv));
+        }
+        self.exposure_ev = if exposure_ev == 0.0 { 0.0 } else { exposure_ev };
+        self.exposure_scale = if self.exposure_ev == 0.0 { 1.0 } else { scale };
+        Ok(self)
+    }
+
+    /// Configured AgX look.
+    #[must_use]
+    pub const fn look(&self) -> AgxLook {
+        self.look
+    }
+
+    /// Configured scene-linear pre-exposure in EV stops (default `0.0`).
+    #[must_use]
+    pub const fn exposure_ev(&self) -> f32 {
+        self.exposure_ev
     }
 
     /// Diffuse white represented by output value `1.0`.
@@ -110,19 +155,62 @@ impl AgxDisplay {
         pixel[0]
     }
 
+    /// Sample the display response curve across `steps` evenly spaced exposure
+    /// stops from `min_ev` to `max_ev` (inclusive when `steps >= 2`).
+    ///
+    /// At each stop `ev`, evaluates neutral grey `[1, 1, 1]` and saturated red
+    /// `[1, 0.04, 0.04]`, green `[0.04, 1, 0.04]`, and blue `[0.04, 0.04, 1]`
+    /// scaled by `2^ev`, returning display-linear RGB outputs packed as
+    /// `[ev, n_r, n_g, n_b, r_r, r_g, r_b, g_r, g_g, g_b, b_r, b_g, b_b]`.
+    ///
+    /// Returns an empty vector if `steps == 0` or either EV bound is non-finite.
+    #[must_use]
+    pub fn sample_curve_lut(
+        &self,
+        min_ev: f32,
+        max_ev: f32,
+        steps: usize,
+    ) -> alloc::vec::Vec<[f32; 13]> {
+        sample_curve_lut_with(|strip| self.map_strip(strip), min_ev, max_ev, steps)
+    }
+
     /// Map an interleaved RGB strip in place with bounded stack scratch.
     pub fn map_strip(&self, strip: &mut [[f32; 3]]) {
         if self.headroom == 1.0 {
+            if self.exposure_ev != 0.0 {
+                let scale = self.exposure_scale;
+                for px in strip.iter_mut() {
+                    px[0] *= scale;
+                    px[1] *= scale;
+                    px[2] *= scale;
+                }
+            }
             simd::agx_strip(strip, self.look);
             return;
         }
 
+        let look_exposure_scale = look_exposure_scale(self.look);
         let mut weights = [0.0; 128];
         for pixels in strip.chunks_mut(weights.len()) {
+            if self.exposure_ev != 0.0 {
+                let scale = self.exposure_scale;
+                for px in pixels.iter_mut() {
+                    px[0] *= scale;
+                    px[1] *= scale;
+                    px[2] *= scale;
+                }
+            }
             let weights = &mut weights[..pixels.len()];
             for (weight, &[r, g, b]) in weights.iter_mut().zip(pixels.iter()) {
                 // Preserve the peak guide before the AgX EV clamp.
-                let scene_max = 1.0_f32.max(r).max(g).max(b);
+                let scene_max = if look_exposure_scale != 1.0 {
+                    1.0_f32
+                        .max(r * look_exposure_scale)
+                        .max(g * look_exposure_scale)
+                        .max(b * look_exposure_scale)
+                } else {
+                    1.0_f32.max(r).max(g).max(b)
+                };
                 let t = (crate::math::log2f(scene_max) * self.inv_highlight_ev).min(1.0);
                 // Smoothstep joins the unchanged shadows and the peak with zero slope.
                 *weight = (t * t * (3.0 - 2.0 * t)).min(1.0);
@@ -142,6 +230,67 @@ impl AgxDisplay {
             }
         }
     }
+}
+
+#[inline]
+fn look_exposure_scale(look: AgxLook) -> f32 {
+    #[cfg(feature = "custom-agx")]
+    if let AgxLook::Custom(custom) = look
+        && custom.exposure_ev != 0.0
+    {
+        return crate::math::exp2f(custom.exposure_ev);
+    }
+    let _ = look;
+    1.0
+}
+
+pub(crate) fn sample_curve_lut_with(
+    mut eval_strip: impl FnMut(&mut [[f32; 3]]),
+    min_ev: f32,
+    max_ev: f32,
+    steps: usize,
+) -> alloc::vec::Vec<[f32; 13]> {
+    if steps == 0 || !min_ev.is_finite() || !max_ev.is_finite() {
+        return alloc::vec::Vec::new();
+    }
+    const BASES: [[f32; 3]; 4] = [
+        [1.0, 1.0, 1.0],
+        [1.0, 0.04, 0.04],
+        [0.04, 1.0, 0.04],
+        [0.04, 0.04, 1.0],
+    ];
+    let mut out = alloc::vec::Vec::with_capacity(steps);
+    let mut samples = [[0.0_f32; 3]; 4];
+    let span = max_ev - min_ev;
+    let denom = if steps > 1 { (steps - 1) as f32 } else { 1.0 };
+    for step in 0..steps {
+        let ev = if steps == 1 {
+            min_ev
+        } else {
+            min_ev + span * (step as f32 / denom)
+        };
+        let gain = crate::math::exp2f(ev);
+        for (slot, base) in samples.iter_mut().zip(BASES.iter()) {
+            *slot = [base[0] * gain, base[1] * gain, base[2] * gain];
+        }
+        eval_strip(&mut samples);
+        out.push([
+            ev,
+            samples[0][0],
+            samples[0][1],
+            samples[0][2],
+            samples[1][0],
+            samples[1][1],
+            samples[1][2],
+            samples[2][0],
+            samples[2][1],
+            samples[2][2],
+            samples[3][0],
+            samples[3][1],
+            samples[3][2],
+        ]);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -244,5 +393,75 @@ mod tests {
             tm.map_strip(&mut strip);
             assert_eq!(strip.map(|pixel| pixel.map(f32::to_bits)), expected);
         }
+    }
+
+    #[test]
+    fn display_pre_exposure_ev_matches_input_scaling_and_validates() {
+        let base = AgxDisplay::new(AgxLook::Default, DiffuseWhite::BT2408, peak(1000.0)).unwrap();
+        assert_eq!(base.exposure_ev(), 0.0);
+        assert_eq!(base.look(), AgxLook::Default);
+
+        for ev in [-1.5_f32, 0.0, 1.0, 2.0] {
+            let exposed = base.with_exposure_ev(ev).unwrap();
+            assert_eq!(exposed.exposure_ev(), ev);
+            let scale = crate::math::exp2f(ev);
+            for input in [[0.18, 0.18, 0.18], [0.5, 0.8, 0.3], [4.0, 1.5, 0.4]] {
+                let actual = exposed.map_rgb(input);
+                let expected = base.map_rgb([input[0] * scale, input[1] * scale, input[2] * scale]);
+                assert_eq!(actual.map(f32::to_bits), expected.map(f32::to_bits));
+            }
+        }
+
+        // Also check SDR fast path (headroom == 1.0) with non-zero exposure EV.
+        let sdr_base = AgxDisplay::new(AgxLook::Punchy, DiffuseWhite::BT2408, peak(203.0)).unwrap();
+        let sdr_p1 = sdr_base.with_exposure_ev(1.0).unwrap();
+        assert_eq!(
+            sdr_p1.map_rgb([0.25, 0.5, 0.1]).map(f32::to_bits),
+            sdr_base.map_rgb([0.5, 1.0, 0.2]).map(f32::to_bits)
+        );
+
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 200.0, -200.0] {
+            assert_eq!(
+                base.with_exposure_ev(bad).unwrap_err().error(),
+                &AgxDisplayError::InvalidExposureEv
+            );
+        }
+    }
+
+    #[cfg(feature = "custom-agx")]
+    #[test]
+    fn display_shoulder_respects_custom_look_exposure_ev() {
+        let custom_p1 = crate::AgxCustomLook::default()
+            .with_exposure_ev(1.0)
+            .unwrap();
+        let via_look = AgxDisplay::new(
+            AgxLook::Custom(custom_p1),
+            DiffuseWhite::BT2408,
+            peak(1000.0),
+        )
+        .unwrap();
+        let via_display = AgxDisplay::new(AgxLook::Default, DiffuseWhite::BT2408, peak(1000.0))
+            .unwrap()
+            .with_exposure_ev(1.0)
+            .unwrap();
+        for rgb in [[0.18, 0.18, 0.18], [1.0, 1.0, 1.0], [8.0, 2.0, 0.5]] {
+            let a = via_look.map_rgb(rgb);
+            let b = via_display.map_rgb(rgb);
+            for c in 0..3 {
+                assert!((a[c] - b[c]).abs() < 1e-5, "{rgb:?}[{c}]: {a:?} vs {b:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn display_sample_curve_lut_covers_hdr_headroom() {
+        let hdr = AgxDisplay::new(AgxLook::Default, DiffuseWhite::BT2408, peak(1000.0)).unwrap();
+        let ceiling = 1000.0 / 203.0;
+        let lut = hdr.sample_curve_lut(-8.0, 8.0, 65);
+        assert_eq!(lut.len(), 65);
+        assert_eq!(lut[0][0], -8.0);
+        assert_eq!(lut[64][0], 8.0);
+        assert!(lut[64][1] > 1.0 && lut[64][1] <= ceiling + 1e-5);
+        assert!(hdr.sample_curve_lut(-8.0, 8.0, 0).is_empty());
     }
 }

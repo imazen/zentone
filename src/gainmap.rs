@@ -68,10 +68,11 @@
 //! # }
 //! ```
 
+use alloc::vec::Vec;
 use whereat::{At, ResultAtExt};
 use zenpixels::{
-    AlphaMode, BitPacking, ChannelOrder, PixelFormat, PixelView, PixelViewMut, PlaneFormat,
-    PlaneView, PlaneViewMut, Primaries, SampleType, Transfer,
+    AlphaMode, BitPacking, ChannelOrder, PixelBuf, PixelFormat, PixelView, PixelViewMut,
+    PlaneFormat, PlaneView, PlaneViewMut, Primaries, SampleType, Transfer,
 };
 use zenpixels_convert::ConvertError;
 
@@ -174,6 +175,19 @@ impl LumaToneMap for Bt2446B {
     #[inline]
     fn map_luma(&self, y: f32) -> f32 {
         self.map_rgb([y, y, y])[0]
+    }
+
+    #[inline]
+    fn hdr_headroom_linear(&self) -> f32 {
+        (self.source_peak().nits() / self.target_peak().nits()).max(1.0)
+    }
+}
+
+#[cfg(feature = "bt2446a")]
+impl LumaToneMap for crate::Bt2446A {
+    #[inline]
+    fn map_luma(&self, y: f32) -> f32 {
+        self.map_rgb_bt2020_peak_normalized([y, y, y])[0]
     }
 
     #[inline]
@@ -636,6 +650,21 @@ impl<T: LumaToneMap> LumaGainMapSplitter<T> {
         Ok(())
     }
 
+    /// Split a strided linear-light `f32` HDR [`PixelView`] into an 8-bit sRGB
+    /// SDR [`PixelBuf`] plus a single-channel 8-bit quantized `log2` gain map.
+    ///
+    /// Convenience method delegating to [`split_view_to_sdr_and_u8_gainmap`].
+    ///
+    /// # Errors
+    ///
+    /// See [`split_view_to_sdr_and_u8_gainmap`].
+    pub fn split_view_to_sdr_and_u8_gainmap(
+        &self,
+        hdr: &PixelView<'_>,
+    ) -> Result<U8GainMapSplit, At<ConvertError>> {
+        split_view_to_sdr_and_u8_gainmap(self, hdr)
+    }
+
     #[inline]
     fn split_cn<const CN: usize>(
         &self,
@@ -763,6 +792,255 @@ impl<T: LumaToneMap> LumaGainMapSplitter<T> {
             }
         }
     }
+}
+
+/// Result of [`split_view_to_sdr_and_u8_gainmap`]: an 8-bit sRGB SDR base
+/// image, a single-channel 8-bit quantized `log2` gain map, and the gain
+/// bounds needed to emit ISO 21496-1 / Ultra HDR metadata.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct U8GainMapSplit {
+    sdr: PixelBuf,
+    gain_u8: Vec<u8>,
+    width: u32,
+    height: u32,
+    min_log2: f32,
+    max_log2: f32,
+    stats: SplitStats,
+}
+
+impl U8GainMapSplit {
+    /// Borrow the 8-bit sRGB SDR base buffer (`RGB8_SRGB` or `RGBA8_SRGB`).
+    #[inline]
+    #[must_use]
+    pub fn sdr(&self) -> &PixelBuf {
+        &self.sdr
+    }
+
+    /// Borrow the tightly packed single-channel 8-bit quantized `log2` gain
+    /// map (`width * height` bytes, row-major).
+    #[inline]
+    #[must_use]
+    pub fn gain_u8(&self) -> &[u8] {
+        &self.gain_u8
+    }
+
+    /// Consume the split result, returning `(sdr, gain_u8)` with zero copies.
+    #[inline]
+    #[must_use]
+    pub fn into_parts(self) -> (PixelBuf, Vec<u8>) {
+        (self.sdr, self.gain_u8)
+    }
+
+    /// Image width in pixels.
+    #[inline]
+    #[must_use]
+    pub const fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Image height in pixels.
+    #[inline]
+    #[must_use]
+    pub const fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// Lower `log2` gain bound corresponding to quantized code `0`.
+    #[inline]
+    #[must_use]
+    pub const fn min_log2(&self) -> f32 {
+        self.min_log2
+    }
+
+    /// Upper `log2` gain bound corresponding to quantized code `255`.
+    #[inline]
+    #[must_use]
+    pub const fn max_log2(&self) -> f32 {
+        self.max_log2
+    }
+
+    /// Raw pre-quantization frame statistics from the splitter.
+    #[inline]
+    #[must_use]
+    pub const fn stats(&self) -> SplitStats {
+        self.stats
+    }
+}
+
+/// Split a strided linear-light `f32` HDR [`PixelView`] into an 8-bit sRGB SDR
+/// [`PixelBuf`] plus a single-channel 8-bit quantized `log2` gain map.
+///
+/// Validates that `hdr` is linear-light `f32` `Rgb` or `Rgba`
+/// (non-premultiplied), derives luminance weights from `hdr`'s primaries
+/// (falling back to [`SplitConfig::luma_weights`] when primaries are unknown),
+/// encodes SDR rows directly into `RGB8_SRGB` or `RGBA8_SRGB` (preserving
+/// primaries and straight/opaque alpha), and linearly quantizes per-pixel
+/// `log2` gains into `[0, 255]` over `[min_log2, max_log2]`.
+///
+/// # Errors
+///
+/// Returns [`ConvertError::UnsupportedRoute`] if `hdr` is not linear-light
+/// `f32` `Rgb`/`Rgba` (non-premultiplied), [`ConvertError::AllocationFailed`]
+/// if output allocation fails, or [`ConvertError::Buffer`] if row alignment
+/// fails.
+pub fn split_view_to_sdr_and_u8_gainmap<T: LumaToneMap>(
+    splitter: &LumaGainMapSplitter<T>,
+    hdr: &PixelView<'_>,
+) -> Result<U8GainMapSplit, At<ConvertError>> {
+    let (order, primaries, alpha) = validate_linear_rgb_view(hdr.format())?;
+    let width = hdr.width();
+    let height = hdr.height();
+    let w_usize = width as usize;
+    let h_usize = height as usize;
+    let pixel_count = w_usize
+        .checked_mul(h_usize)
+        .ok_or_else(|| whereat::at!(ConvertError::AllocationFailed))?;
+
+    let mut sdr_fmt = match order {
+        ChannelOrder::Rgb => PixelFormat::RGB8_SRGB,
+        ChannelOrder::Rgba => PixelFormat::RGBA8_SRGB
+            .with_alpha(alpha)
+            .map_err_at(ConvertError::from)?,
+        _ => return Err(whereat::at!(ConvertError::UnsupportedRoute)),
+    };
+    if let Some(p) = primaries {
+        sdr_fmt = sdr_fmt.with_primaries(p).map_err_at(ConvertError::from)?;
+    }
+
+    let mut sdr_buf =
+        PixelBuf::new_raw_zeroed(width, height, sdr_fmt).map_err_at(ConvertError::from)?;
+    let cn: usize = match order {
+        ChannelOrder::Rgb => 3,
+        ChannelOrder::Rgba => 4,
+        _ => unreachable!(),
+    };
+    let row_floats = w_usize
+        .checked_mul(cn)
+        .ok_or_else(|| whereat::at!(ConvertError::AllocationFailed))?;
+
+    let mut sdr_row_f32 = Vec::new();
+    sdr_row_f32
+        .try_reserve_exact(row_floats)
+        .map_err(|_| whereat::at!(ConvertError::AllocationFailed))?;
+    sdr_row_f32.resize(row_floats, 0.0_f32);
+
+    let mut gain_f32 = Vec::new();
+    gain_f32
+        .try_reserve_exact(pixel_count)
+        .map_err(|_| whereat::at!(ConvertError::AllocationFailed))?;
+    gain_f32.resize(pixel_count, 0.0_f32);
+
+    let mut gain_u8 = Vec::new();
+    gain_u8
+        .try_reserve_exact(pixel_count)
+        .map_err(|_| whereat::at!(ConvertError::AllocationFailed))?;
+
+    let luma = primaries
+        .and_then(Primaries::try_luma_weights)
+        .unwrap_or(splitter.cfg.luma_weights);
+    let mut stats = SplitStats::default();
+
+    {
+        let mut sdr_view = sdr_buf.as_view_mut();
+        for y in 0..height {
+            let h_row = hdr.row_samples::<f32>(y).map_err_at(ConvertError::from)?;
+            let g_start = (y as usize) * w_usize;
+            let g_row = &mut gain_f32[g_start..g_start + w_usize];
+            match order {
+                ChannelOrder::Rgb => {
+                    splitter.split_cn_with_luma::<3>(
+                        h_row,
+                        &mut sdr_row_f32,
+                        g_row,
+                        luma,
+                        &mut stats,
+                    );
+                    let dst = sdr_view
+                        .row_as_mut::<[u8; 3]>(y)
+                        .map_err_at(ConvertError::from)?;
+                    let (src_px, _) = sdr_row_f32.as_chunks::<3>();
+                    for (out_px, &[r, g, b]) in dst.iter_mut().zip(src_px.iter()) {
+                        out_px[0] = linear_srgb::default::linear_to_srgb_u8(r);
+                        out_px[1] = linear_srgb::default::linear_to_srgb_u8(g);
+                        out_px[2] = linear_srgb::default::linear_to_srgb_u8(b);
+                    }
+                }
+                ChannelOrder::Rgba => {
+                    splitter.split_cn_with_luma::<4>(
+                        h_row,
+                        &mut sdr_row_f32,
+                        g_row,
+                        luma,
+                        &mut stats,
+                    );
+                    let dst = sdr_view
+                        .row_as_mut::<[u8; 4]>(y)
+                        .map_err_at(ConvertError::from)?;
+                    let (src_px, _) = sdr_row_f32.as_chunks::<4>();
+                    for (out_px, &[r, g, b, a]) in dst.iter_mut().zip(src_px.iter()) {
+                        out_px[0] = linear_srgb::default::linear_to_srgb_u8(r);
+                        out_px[1] = linear_srgb::default::linear_to_srgb_u8(g);
+                        out_px[2] = linear_srgb::default::linear_to_srgb_u8(b);
+                        out_px[3] = (a.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                    }
+                }
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    let (min_log2, max_log2) =
+        if stats.observed_min_log2.is_finite() && stats.observed_max_log2.is_finite() {
+            let lo = splitter.cfg.min_log2;
+            let hi = splitter.cfg.max_log2;
+            let min_g = stats.observed_min_log2.clamp(lo, hi);
+            let max_g = stats.observed_max_log2.clamp(lo, hi).max(min_g);
+            (min_g, max_g)
+        } else {
+            (0.0, 0.0)
+        };
+
+    let span = max_log2 - min_log2;
+    if span > 1e-6 {
+        let inv_span = 1.0 / span;
+        for &g in &gain_f32 {
+            let norm = ((g - min_log2) * inv_span).clamp(0.0, 1.0);
+            gain_u8.push((norm * 255.0 + 0.5) as u8);
+        }
+    } else {
+        gain_u8.resize(pixel_count, 0u8);
+    }
+
+    Ok(U8GainMapSplit {
+        sdr: sdr_buf,
+        gain_u8,
+        width,
+        height,
+        min_log2,
+        max_log2,
+        stats,
+    })
+}
+
+fn validate_linear_rgb_view(
+    fmt: &PixelFormat,
+) -> Result<(ChannelOrder, Option<Primaries>, AlphaMode), At<ConvertError>> {
+    let layout = fmt.layout();
+    let color = fmt.color();
+    if !color.is_rgb()
+        || color.transfer() != Some(Transfer::Linear)
+        || color.alpha() == AlphaMode::Premultiplied
+        || layout.sample() != SampleType::F32
+        || layout.packing() != BitPacking::Full
+    {
+        return Err(whereat::at!(ConvertError::UnsupportedRoute));
+    }
+    let order = layout.order();
+    if !matches!(order, ChannelOrder::Rgb | ChannelOrder::Rgba) {
+        return Err(whereat::at!(ConvertError::UnsupportedRoute));
+    }
+    Ok((order, color.primaries(), color.alpha()))
 }
 
 fn validate_linear_rgb_pair(
@@ -1205,5 +1483,101 @@ mod tests {
                 .error(),
             ConvertError::UnsupportedRoute
         );
+    }
+
+    #[test]
+    fn split_view_to_sdr_and_u8_gainmap_roundtrip_and_rgba() {
+        use zenpixels::{PixelBuf, PixelFormat, PixelRect};
+
+        let fmt_709 = PixelFormat::RGBAF32_LINEAR
+            .with_primaries(Primaries::Bt709)
+            .unwrap();
+        let mut hdr_buf = PixelBuf::new_raw_zeroed(6, 4, fmt_709).unwrap();
+        {
+            let mut v = hdr_buf.as_view_mut();
+            for y in 0..4 {
+                let row = v.row_as_mut::<[f32; 4]>(y).unwrap();
+                for (x, px) in row.iter_mut().enumerate() {
+                    let val = 0.05 + (x as f32 + y as f32) * 0.12;
+                    *px = [val, val, val, 0.2 + x as f32 * 0.15];
+                }
+            }
+        }
+        let crop = hdr_buf.crop_view(PixelRect::new(1, 1, 4, 2)).unwrap();
+        let splitter = LumaGainMapSplitter::new(
+            Bt2408::new(nits(1000.0), nits(203.0)),
+            SplitConfig::default(),
+        );
+        let split = split_view_to_sdr_and_u8_gainmap(&splitter, &crop).unwrap();
+        assert_eq!(split.width(), 4);
+        assert_eq!(split.height(), 2);
+        assert_eq!(split.gain_u8().len(), 8);
+        assert_eq!(
+            split.sdr().format().color().primaries(),
+            Some(Primaries::Bt709)
+        );
+        assert_eq!(split.sdr().format().layout().order(), ChannelOrder::Rgba);
+        assert!(split.max_log2() > split.min_log2());
+
+        // Dequantize gain_u8 and sRGB SDR and verify HDR reconstruction within 8-bit tolerance.
+        let cfg = splitter.config();
+        let inv_boost = 1.0 / splitter.curve().hdr_headroom_linear();
+        let span = split.max_log2() - split.min_log2();
+        for y in 0..2 {
+            let orig_row = crop.row_as::<[f32; 4]>(y).unwrap();
+            let sdr_row = split.sdr().as_view().row_as::<[u8; 4]>(y).unwrap();
+            for x in 0..4 {
+                let g_u8 = split.gain_u8()[(y as usize) * 4 + x];
+                let g_log2 = split.min_log2() + (g_u8 as f32 / 255.0) * span;
+                let m = exp2f(g_log2);
+                let sdr_lin = linear_srgb::default::srgb_u8_to_linear(sdr_row[x][0]);
+                let rec = ((sdr_lin + cfg.base_offset()) * m - cfg.alternate_offset()) * inv_boost;
+                assert!(
+                    (rec - orig_row[x][0]).abs() < 0.02,
+                    "u8 gainmap drift at ({x},{y}): rec={rec}, orig={}",
+                    orig_row[x][0]
+                );
+                let expected_a = (orig_row[x][3].clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+                assert_eq!(sdr_row[x][3], expected_a);
+            }
+        }
+
+        // Uniform image handles zero span without NaN/panic and consumes cleanly via into_parts.
+        let uniform = PixelBuf::new_raw_zeroed(2, 2, PixelFormat::RGBF32_LINEAR).unwrap();
+        let uni_split = splitter
+            .split_view_to_sdr_and_u8_gainmap(&uniform.as_view())
+            .unwrap();
+        assert_eq!(uni_split.min_log2(), uni_split.max_log2());
+        let (sdr_buf, gm_bytes) = uni_split.into_parts();
+        assert_eq!(sdr_buf.format().layout().order(), ChannelOrder::Rgb);
+        assert_eq!(gm_bytes, vec![0u8; 4]);
+
+        // Rejects non-linear PQ input.
+        let pq = PixelBuf::new_raw_zeroed(2, 2, PixelFormat::RGB16_BT2100_PQ).unwrap();
+        assert_eq!(
+            *split_view_to_sdr_and_u8_gainmap(&splitter, &pq.as_view())
+                .unwrap_err()
+                .error(),
+            ConvertError::UnsupportedRoute
+        );
+    }
+
+    #[cfg(feature = "bt2446a")]
+    #[test]
+    fn bt2446a_luma_tonemap_gainmap_roundtrip() {
+        let curve = crate::Bt2446A::with_peaks(nits(1000.0), nits(100.0));
+        assert_luma_curve_well_behaved(&curve, 1.0, "Bt2446A");
+        let splitter = LumaGainMapSplitter::new(curve, SplitConfig::default());
+        let hdr = synth_grayscale_hdr_row(16, 3, 1.0);
+        let mut sdr = vec![0.0; hdr.len()];
+        let mut gain = vec![0.0; 16];
+        let mut rec = vec![0.0; hdr.len()];
+        let mut stats = SplitStats::default();
+        splitter.split_row(&hdr, &mut sdr, &mut gain, 3, &mut stats);
+        splitter.apply_row(&sdr, &gain, &mut rec, 3);
+        assert_eq!(stats.clipped_sdr_pixels(), 0);
+        for (a, b) in hdr.iter().zip(&rec) {
+            assert!((a - b).abs() < 1e-4, "Bt2446A roundtrip drift: {a} vs {b}");
+        }
     }
 }

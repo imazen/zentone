@@ -194,6 +194,19 @@ pub trait ToneMap {
     }
 }
 
+#[cfg(feature = "bt2446a")]
+impl ToneMap for crate::Bt2446A {
+    #[inline]
+    fn map_rgb(&self, rgb: [f32; 3]) -> [f32; 3] {
+        self.map_rgb_bt2020_peak_normalized(rgb)
+    }
+
+    #[inline]
+    fn map_strip(&self, strip: &mut [[f32; 3]]) {
+        self.map_strip_bt2020_peak_normalized(strip);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -445,6 +458,43 @@ mod tests {
                 .unwrap_err()
                 .error(),
             ConvertError::UnsupportedRoute
+        );
+    }
+
+    #[cfg(feature = "bt2446a")]
+    #[test]
+    fn bt2446a_reexport_implements_tonemap_bit_exact() {
+        use zenpixels::{PixelBuf, PixelFormat};
+
+        let tm = crate::Bt2446A::with_peaks(
+            Nits::new_positive_or_panic(1000.0),
+            Nits::new_positive_or_panic(100.0),
+        );
+        let _managed: crate::Bt2446APipelineManaged = crate::Bt2446A::pipeline_managed();
+
+        let src = [[0.0_f32, 0.0, 0.0], [0.2, 0.4, 0.6], [1.0, 1.0, 1.0]];
+        let mut via_tonemap = src;
+        tm.map_strip(&mut via_tonemap);
+        let mut via_inherent = src;
+        tm.map_strip_bt2020_peak_normalized(&mut via_inherent);
+        assert_eq!(
+            via_tonemap.map(|p| p.map(f32::to_bits)),
+            via_inherent.map(|p| p.map(f32::to_bits))
+        );
+        for (input, out) in src.iter().zip(&via_tonemap) {
+            assert_eq!(tm.map_rgb(*input).map(f32::to_bits), out.map(f32::to_bits));
+        }
+
+        let mut buf = PixelBuf::new_raw_zeroed(3, 1, PixelFormat::RGBF32_LINEAR).unwrap();
+        buf.as_view_mut()
+            .row_as_mut::<[f32; 3]>(0)
+            .unwrap()
+            .copy_from_slice(&src);
+        tm.map_view_mut(&mut buf.as_view_mut()).unwrap();
+        let mapped = buf.as_view().row_as::<[f32; 3]>(0).unwrap();
+        assert_eq!(
+            [mapped[0], mapped[1], mapped[2]].map(|p| p.map(f32::to_bits)),
+            via_tonemap.map(|p| p.map(f32::to_bits))
         );
     }
 }

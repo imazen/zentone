@@ -1,5 +1,5 @@
 # zentone public API — additions from non-default features
-# features: avx512,custom-agx,experimental,jzazbz,std,tone-map-spaces
+# features: avx512,bt2446a,custom-agx,experimental,jzazbz,std,tone-map-spaces
 # (regenerated on every `cargo test` by zenutils-apidoc; ZEN_API_DOC=check verifies, =off skips).
 # Encodings: crate-name prefix stripped; auto traits collapse to a
 # count + exceptions; trait impls collapse to one roster line per
@@ -11,20 +11,20 @@
 #
 #   pub modules                                 4
 #   pub types (struct/enum/trait/alias)        25
-#   pub consts/statics                         34
+#   pub consts/statics                         39
 #   free functions                             21
-#   inherent methods                           60
+#   inherent methods                           62
 #   struct fields                              53
 #   enum variants                              23
 #   trait roster entries (type × trait)        86
 #   auto-trait-complete types                  22
 #
 # per-module pub lines:
-#   (root)                           12
+#   (root)                           19
 #   curves                            1
 #   experimental                    207
 
-## items (204 lines)
+## items (211 lines)
 
 pub curves::AgxLook::Custom(AgxCustomLook)
 pub mod experimental
@@ -229,7 +229,14 @@ pub ToneMapSpace::Rgb
 pub ToneMapSpace::Yrg
 pub fn ToneMapSpace::with_mapper(self, alloc::sync::Arc<dyn zenpixels_convert::tonemap::tone_mapper::ToneMapper>) -> alloc::sync::Arc<dyn zenpixels_convert::tonemap::tone_mapper::ToneMapper>
 pub struct AgxCustomLook
+pub const fn AgxCustomLook::exposure_ev(&self) -> f32
 pub fn AgxCustomLook::new([f32; 3], [f32; 3], [f32; 3], [f32; 3]) -> core::result::Result<Self, whereat::at::At<AgxLookError>>
+pub const fn AgxCustomLook::offset(&self) -> [f32; 3]
+pub const fn AgxCustomLook::power(&self) -> [f32; 3]
+pub fn AgxCustomLook::sample_curve_lut(&self, f32, f32, usize) -> alloc::vec::Vec<[f32; 13]>
+pub const fn AgxCustomLook::saturation(&self) -> [f32; 3]
+pub const fn AgxCustomLook::slope(&self) -> [f32; 3]
+pub fn AgxCustomLook::with_exposure_ev(self, f32) -> core::result::Result<Self, whereat::at::At<AgxLookError>>
 
 ## trait impls (23 types)
 

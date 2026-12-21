@@ -40,7 +40,7 @@ unsafe_code = "forbid"
 missing_docs = "warn"
 
 [features]
-default = ["std", "avx512"]
+default = ["std", "avx512", "bt2446a"]
 std = [
     "linear-srgb/std",
     "archmage/std",
@@ -57,6 +57,8 @@ avx512 = ["archmage/avx512", "magetypes/avx512", "magemath/avx512", "zenpixels-c
 custom-agx = []
 tone-map-spaces = []
 jzazbz = ["tone-map-spaces", "zenpixels-convert/perceptual"]
+# Unified re-export and ToneMap / LumaToneMap impls for zenpixels_convert::tonemap::Bt2446A.
+bt2446a = ["zenpixels-convert/bt2446a"]
 # Dev-only: enables archmage/testable_dispatch so benches/tier_isolation.rs can
 # disable the baseline SIMD token (NEON on aarch64) and measure a real scalar
 # arm. Never enable in a published build.

@@ -6,31 +6,33 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zentone.txt 201 lines (supported surface) | zentone.features.txt 228 added (features: avx512,custom-agx,experimental,jzazbz,std,tone-map-spaces) | zentone.internal.txt 40 lines (40 hidden + 0 excluded-feature)
+# files: zentone.txt 222 lines (supported surface) | zentone.features.txt 235 added (features: avx512,bt2446a,custom-agx,experimental,jzazbz,std,tone-map-spaces) | zentone.internal.txt 40 lines (40 hidden + 0 excluded-feature)
 # arch-unique surface: (none — portable on every target)
 
 ## summary
 #
 #   pub modules                                 3
-#   pub types (struct/enum/trait/alias)        26
-#   pub consts/statics                         61
-#   free functions                              6
-#   inherent methods                           48
+#   pub types (struct/enum/trait/alias)        27
+#   pub consts/statics                         68
+#   free functions                              7
+#   inherent methods                           54
 #   struct fields                              10
-#   enum variants                              22
-#   re-exports                                  3
-#   trait roster entries (type × trait)       115
+#   enum variants                              23
+#   re-exports                                  5
+#   trait roster entries (type × trait)       119
 #   auto-trait-complete types                  19
-#   auto-trait exceptions                       2
+#   auto-trait exceptions                       3
 #
 # per-module pub lines:
-#   (root)                          141
+#   (root)                          153
 #   curves                           16
-#   gainmap                          22
+#   gainmap                          28
 
-## items (176 lines)
+## items (194 lines)
 
 pub mod zentone
+pub use Bt2446A
+pub use Bt2446APipelineManaged
 pub use DiffuseWhite
 pub use Nits
 pub use Primaries
@@ -64,6 +66,7 @@ pub fn gainmap::LumaGainMapSplitter<T>::new(T, gainmap::SplitConfig) -> Self
 pub fn gainmap::LumaGainMapSplitter<T>::split_row(&self, &[f32], &mut [f32], &mut [f32], u8, &mut gainmap::SplitStats)
 pub fn gainmap::LumaGainMapSplitter<T>::split_strip(&self, &[[f32; 3]], &mut [[f32; 3]], &mut [f32], &mut gainmap::SplitStats)
 pub fn gainmap::LumaGainMapSplitter<T>::split_view(&self, &zenpixels::pixel::view::PixelView<'_>, &mut zenpixels::pixel::view::PixelViewMut<'_>, &mut zenpixels::plane::PlaneViewMut<'_>, &mut gainmap::SplitStats) -> core::result::Result<(), whereat::at::At<zenpixels_convert::error::ConvertError>>
+pub fn gainmap::LumaGainMapSplitter<T>::split_view_to_sdr_and_u8_gainmap(&self, &zenpixels::pixel::view::PixelView<'_>) -> core::result::Result<gainmap::U8GainMapSplit, whereat::at::At<zenpixels_convert::error::ConvertError>>
 #[non_exhaustive] pub struct gainmap::SplitConfig
 pub const fn gainmap::SplitConfig::alternate_offset(&self) -> f32
 pub const fn gainmap::SplitConfig::base_offset(&self) -> f32
@@ -79,10 +82,21 @@ pub fn gainmap::SplitConfig::with_primaries(self, zenpixels::color::Primaries) -
 pub const fn gainmap::SplitStats::clipped_sdr_pixels(&self) -> u32
 pub const fn gainmap::SplitStats::observed_max_log2(&self) -> f32
 pub const fn gainmap::SplitStats::observed_min_log2(&self) -> f32
+#[non_exhaustive] pub struct gainmap::U8GainMapSplit
+pub fn gainmap::U8GainMapSplit::gain_u8(&self) -> &[u8]
+pub const fn gainmap::U8GainMapSplit::height(&self) -> u32
+pub fn gainmap::U8GainMapSplit::into_parts(self) -> (zenpixels::pixel::buf::PixelBuf, alloc::vec::Vec<u8>)
+pub const fn gainmap::U8GainMapSplit::max_log2(&self) -> f32
+pub const fn gainmap::U8GainMapSplit::min_log2(&self) -> f32
+pub fn gainmap::U8GainMapSplit::sdr(&self) -> &zenpixels::pixel::buf::PixelBuf
+pub const fn gainmap::U8GainMapSplit::stats(&self) -> gainmap::SplitStats
+pub const fn gainmap::U8GainMapSplit::width(&self) -> u32
 pub trait gainmap::LumaToneMap
 pub fn gainmap::LumaToneMap::hdr_headroom_linear(&self) -> f32
 pub fn gainmap::LumaToneMap::map_luma(&self, f32) -> f32
+pub fn gainmap::split_view_to_sdr_and_u8_gainmap<T: gainmap::LumaToneMap>(&gainmap::LumaGainMapSplitter<T>, &zenpixels::pixel::view::PixelView<'_>) -> core::result::Result<gainmap::U8GainMapSplit, whereat::at::At<zenpixels_convert::error::ConvertError>>
 #[non_exhaustive] pub enum AgxDisplayError
+pub AgxDisplayError::InvalidExposureEv
 pub AgxDisplayError::PeakBelowDiffuseWhite
 pub AgxDisplayError::UnrepresentableHeadroom
 #[non_exhaustive] pub enum AgxLook [also: curves]
@@ -103,9 +117,13 @@ pub ToneMapCurve::Narkowicz
 pub struct AgxDisplay
 pub const fn AgxDisplay::diffuse_white(&self) -> zenpixels::hdr::DiffuseWhite
 pub const fn AgxDisplay::display_peak(&self) -> zenpixels::hdr::Nits
+pub const fn AgxDisplay::exposure_ev(&self) -> f32
+pub const fn AgxDisplay::look(&self) -> curves::AgxLook
 pub fn AgxDisplay::map_rgb(&self, [f32; 3]) -> [f32; 3]
 pub fn AgxDisplay::map_strip(&self, &mut [[f32; 3]])
 pub fn AgxDisplay::new(curves::AgxLook, zenpixels::hdr::DiffuseWhite, zenpixels::hdr::Nits) -> core::result::Result<Self, whereat::at::At<AgxDisplayError>>
+pub fn AgxDisplay::sample_curve_lut(&self, f32, f32, usize) -> alloc::vec::Vec<[f32; 13]>
+pub fn AgxDisplay::with_exposure_ev(self, f32) -> core::result::Result<Self, whereat::at::At<AgxDisplayError>>
 pub struct AnchoredCurve
 pub const fn AnchoredCurve::curve(&self) -> curves::ToneMapCurve
 pub const fn AnchoredCurve::diffuse_white(&self) -> zenpixels::hdr::DiffuseWhite
@@ -207,7 +225,7 @@ pub fn ToneMap::map_strip(&self, &mut [[f32; 3]])
 pub fn ToneMap::map_view_mut(&self, &mut zenpixels::pixel::view::PixelViewMut<'_>) -> core::result::Result<(), whereat::at::At<zenpixels_convert::error::ConvertError>>
 pub type Bt2390 = Bt2408
 
-## trait impls (22 types)
+## trait impls (24 types)
 
 &T: gainmap::LumaToneMap
 AgxDisplay: Clone, Copy, Debug
@@ -231,9 +249,12 @@ curves::ToneMapCurve: Clone, Copy, Debug, Eq, PartialEq, ToneMap, gainmap::LumaT
 gainmap::LumaFn<F>: f32> gainmap::LumaToneMap
 gainmap::SplitConfig: Clone, Copy, Debug, Default, PartialEq
 gainmap::SplitStats: Clone, Copy, Debug, Default, PartialEq
+gainmap::U8GainMapSplit: Clone, Debug
+zenpixels_convert::tonemap::bt2446a::Bt2446A: ToneMap, gainmap::LumaToneMap
 
 ## auto traits
 
 19 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 gainmap::LumaFn<F>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
 gainmap::LumaGainMapSplitter<T>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
+gainmap::U8GainMapSplit: !RefUnwindSafe !UnwindSafe

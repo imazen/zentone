@@ -215,6 +215,19 @@ fn agx_block<V: AgxVector>([r, g, b]: [V; 3], look: AgxLook) -> [V; 3] {
         g.positive_or_zero(),
         b.positive_or_zero(),
     ];
+    #[cfg(feature = "custom-agx")]
+    let rgb = if let AgxLook::Custom(custom) = look
+        && custom.exposure_ev != 0.0
+    {
+        let scale = crate::math::exp2f(custom.exposure_ev);
+        [
+            rgb[0] * rgb[0].splat(scale),
+            rgb[1] * rgb[1].splat(scale),
+            rgb[2] * rgb[2].splat(scale),
+        ]
+    } else {
+        rgb
+    };
     // Blender AgX inset matrix in OCIO row order.
     let r = contrast(dot(
         rgb,
@@ -329,15 +342,28 @@ fn saturate<V: AgxVector>([r, g, b]: [V; 3], saturation: f32) -> [V; 3] {
 fn agx_tiers_match_scalar_bits() {
     let looks = [AgxLook::Default, AgxLook::Punchy, AgxLook::Golden];
     #[cfg(feature = "custom-agx")]
-    let looks = looks.into_iter().chain([AgxLook::Custom(
-        crate::AgxCustomLook::new(
-            [1.1, 0.9, 0.8],
-            [0.1, -0.05, 0.0],
-            [0.9, 1.3, 2.0],
-            [0.8, 1.1, 1.2],
-        )
-        .unwrap(),
-    )]);
+    let looks = looks.into_iter().chain([
+        AgxLook::Custom(
+            crate::AgxCustomLook::new(
+                [1.1, 0.9, 0.8],
+                [0.1, -0.05, 0.0],
+                [0.9, 1.3, 2.0],
+                [0.8, 1.1, 1.2],
+            )
+            .unwrap(),
+        ),
+        AgxLook::Custom(
+            crate::AgxCustomLook::new(
+                [1.05, 0.95, 0.9],
+                [0.02, 0.0, -0.02],
+                [1.1, 1.0, 0.95],
+                [1.2, 1.1, 1.0],
+            )
+            .unwrap()
+            .with_exposure_ev(1.5)
+            .unwrap(),
+        ),
+    ]);
     for look in looks {
         for len in (0..32).chain(4096..4112) {
             let mut seed = 1u32;
