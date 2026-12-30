@@ -142,30 +142,31 @@ impl Bt2408 {
     /// anchor (e.g. `203 cd/m²`) and a target display headroom in log2 stops
     /// (`0.0` = SDR, `2.3004` ≈ 1000 nits at 203-nit white).
     ///
-    /// Computes `target_peak = reference_white * 2^target_headroom_stops`
-    /// clamped to `[reference_white, 10_000] cd/m²` and uses [`EetfSpace::MaxRgb`]
-    /// so RGB chromaticities are preserved per ICC.1 §8.7.1.3(b).
+    /// Computes `target_peak = (reference_white * 2^target_headroom_stops).min(10_000)`
+    /// (with `NaN` / `-inf` stops treated as `0.0` and `+inf` clamped to `6.0`)
+    /// and delegates to [`Bt2408::max_rgb`] (preserving chromaticity; use
+    /// [`.with_primaries()`](Self::with_primaries) if switching spaces later).
+    ///
+    /// # Luminance scale
+    ///
+    /// Matches [`Bt2408::new`] / [`Bt2408::max_rgb`]: input `1.0 = source_peak`
+    /// and output `1.0 = target_peak` (`reference_white` sets `target_peak`; it
+    /// does not rescale input or output pixels).
     #[must_use]
     pub fn for_headroom(
         source_peak: Nits,
         reference_white: DiffuseWhite,
         target_headroom_stops: f32,
     ) -> Self {
-        let stops = if target_headroom_stops.is_finite() {
-            target_headroom_stops.clamp(0.0, 6.0)
-        } else {
+        let stops = if target_headroom_stops.is_nan() {
             0.0
+        } else {
+            target_headroom_stops.clamp(0.0, 6.0)
         };
         let white_nits = reference_white.nits();
-        let dst_nits = (white_nits * exp2f(stops)).clamp(white_nits, 10_000.0);
+        let dst_nits = (white_nits * exp2f(stops)).clamp(1e-3, 10_000.0);
         let target_peak = Nits::new_positive_or_panic(dst_nits);
-        Self::build(
-            source_peak,
-            target_peak,
-            None,
-            Primaries::Bt2020,
-            EetfSpace::MaxRgb,
-        )
+        Self::max_rgb(source_peak, target_peak)
     }
 
     /// Select the [`EetfSpace`] (`Yrgb`, `MaxRgb`, `Ictcp`, or `Rgb`).
@@ -483,5 +484,16 @@ mod tests {
 
         let two_stops = Bt2408::for_headroom(nits(4000.0), DiffuseWhite::BT2408, 2.0);
         assert!((two_stops.target_peak().nits() - 812.0).abs() < 1e-2);
+
+        // High DiffuseWhite (> 10_000 nits) and +inf / NaN headroom must never panic.
+        let high_white = DiffuseWhite::new_or_panic(20_000.0);
+        let clamped = Bt2408::for_headroom(nits(10_000.0), high_white, 1.0);
+        assert!((clamped.target_peak().nits() - 10_000.0).abs() < 1e-3);
+
+        let inf_stops = Bt2408::for_headroom(nits(10_000.0), DiffuseWhite::BT2408, f32::INFINITY);
+        assert!((inf_stops.target_peak().nits() - 10_000.0).abs() < 1e-3);
+
+        let nan_stops = Bt2408::for_headroom(nits(1000.0), DiffuseWhite::BT2408, f32::NAN);
+        assert!((nan_stops.target_peak().nits() - 203.0).abs() < 1e-3);
     }
 }

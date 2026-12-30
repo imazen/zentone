@@ -39,6 +39,9 @@ unexpected_cfgs = { level = "allow" }
 unsafe_code = "forbid"
 missing_docs = "warn"
 
+[package.metadata.docs.rs]
+all-features = true
+
 [features]
 default = ["std", "avx512", "bt2446a"]
 std = [
@@ -59,6 +62,8 @@ tone-map-spaces = []
 jzazbz = ["tone-map-spaces", "zenpixels-convert/perceptual"]
 # Unified re-export and ToneMap / LumaToneMap impls for zenpixels_convert::tonemap::Bt2446A.
 bt2446a = ["zenpixels-convert/bt2446a"]
+# SMPTE ST 2094-50:2026 / ICC 'HAGC' headroom-adaptive gain curves and ISO 22028-5 RWTMO.
+hagc = []
 # Dev-only: enables archmage/testable_dispatch so benches/tier_isolation.rs can
 # disable the baseline SIMD token (NEON on aarch64) and measure a real scalar
 # arm. Never enable in a published build.

@@ -52,6 +52,9 @@ jobs:
       - name: Test (no default + experimental)
         run: cargo test --target ${{ matrix.target }} --no-default-features --features experimental
 
+      - name: Test (no default + hagc)
+        run: cargo test --target ${{ matrix.target }} --no-default-features --features hagc
+
   cross-i686:
     runs-on: ubuntu-latest
     env:
@@ -100,6 +103,9 @@ jobs:
       - name: Check wasm32-unknown-unknown (no default + experimental)
         run: cargo check --target wasm32-unknown-unknown --no-default-features --features experimental
 
+      - name: Check wasm32-unknown-unknown (no default + hagc)
+        run: cargo check --target wasm32-unknown-unknown --no-default-features --features hagc
+
       - name: Test wasm32-wasip1 unit tests (default)
         run: cargo test --target wasm32-wasip1 --lib
 
@@ -124,6 +130,9 @@ jobs:
 
       - name: Clippy (no default features)
         run: cargo clippy --no-default-features -- -D warnings
+
+      - name: Clippy (no default + hagc)
+        run: cargo clippy --no-default-features --features hagc -- -D warnings
 
       - name: Check docs
         run: cargo doc --all-features --no-deps
@@ -159,3 +168,6 @@ jobs:
 
       - name: Check no_std + experimental
         run: cargo check --target thumbv7em-none-eabihf --no-default-features --features experimental
+
+      - name: Check no_std + hagc
+        run: cargo check --target thumbv7em-none-eabihf --no-default-features --features hagc

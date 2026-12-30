@@ -35,9 +35,14 @@ use zenpixels_convert::ConvertError;
 ///     [`FilmicSpline`](crate::FilmicSpline)) treat `1.0` as SDR diffuse white
 ///     (default `DiffuseWhite::BT2408` = 203 cd/m², configurable via
 ///     `with_diffuse_white`).
-/// - **Output**: linear SDR RGB. Most curves emit values in `[0, 1]`;
-///   [`Bt2446C`](crate::Bt2446C) preserves ITU-R BT.2446-1 Table 1 super-white
-///   up to `1.09^2.4 ≈ 1.23` linear.
+///   - Headroom-adaptive curves (`hagc::HagcToneMap`, `hagc::Rwtmo`, behind the
+///     opt-in `hagc` feature) use HDR-reference-white-normalized display-linear
+///     RGB (`1.0` = HDR reference white, default `203 cd/m²`) for **both** input
+///     and output; output may exceed `1.0` when `target_headroom > 0.0`.
+/// - **Output**: linear SDR RGB for SDR curves (most curves emit values in
+///   `[0, 1]`; [`Bt2446C`](crate::Bt2446C) preserves ITU-R BT.2446-1 Table 1
+///   super-white up to `1.09^2.4 ≈ 1.23` linear), or reference-white-normalized
+///   HDR/SDR RGB for `hagc::HagcToneMap` / `hagc::Rwtmo`.
 /// - **Monotonic** on neutral luminance; **black at black** (`T(0,0,0) = (0,0,0)`
 ///   unless a non-zero display black level or filmic `black_point_target` is
 ///   configured).

@@ -6,30 +6,29 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zentone.txt 366 lines (supported surface) | zentone.features.txt 245 added (features: avx512,bt2446a,custom-agx,experimental,jzazbz,std,tone-map-spaces) | zentone.internal.txt 39 lines (39 hidden + 0 excluded-feature)
+# files: zentone.txt 223 lines (supported surface) | zentone.features.txt 331 added (features: avx512,bt2446a,custom-agx,experimental,hagc,jzazbz,std,tone-map-spaces) | zentone.internal.txt 40 lines (40 hidden + 0 excluded-feature)
 # arch-unique surface: (none — portable on every target)
 
 ## summary
 #
-#   pub modules                                 4
-#   pub types (struct/enum/trait/alias)        45
-#   pub consts/statics                         92
+#   pub modules                                 3
+#   pub types (struct/enum/trait/alias)        27
+#   pub consts/statics                         68
 #   free functions                              7
-#   inherent methods                           87
-#   struct fields                              34
-#   enum variants                              61
+#   inherent methods                           55
+#   struct fields                              10
+#   enum variants                              23
 #   re-exports                                  5
-#   trait roster entries (type × trait)       215
-#   auto-trait-complete types                  14
-#   auto-trait exceptions                      17
+#   trait roster entries (type × trait)       119
+#   auto-trait-complete types                  19
+#   auto-trait exceptions                       3
 #
 # per-module pub lines:
-#   (root)                          213
+#   (root)                          154
 #   curves                           16
 #   gainmap                          28
-#   hagc                             78
 
-## items (314 lines)
+## items (195 lines)
 
 pub mod zentone
 pub use Bt2446A
@@ -96,69 +95,6 @@ pub trait gainmap::LumaToneMap
 pub fn gainmap::LumaToneMap::hdr_headroom_linear(&self) -> f32
 pub fn gainmap::LumaToneMap::map_luma(&self, f32) -> f32
 pub fn gainmap::split_view_to_sdr_and_u8_gainmap<T: gainmap::LumaToneMap>(&gainmap::LumaGainMapSplitter<T>, &zenpixels::pixel::view::PixelView<'_>) -> core::result::Result<gainmap::U8GainMapSplit, whereat::at::At<zenpixels_convert::error::ConvertError>>
-pub mod hagc
-pub hagc::HagcChromaticities::Bt2020
-pub hagc::HagcChromaticities::Bt709
-pub hagc::HagcChromaticities::Custom([f32; 8])
-pub hagc::HagcChromaticities::DisplayP3
-pub const fn hagc::HagcChromaticities::xy_coords(self) -> [f32; 8] [also: (root)]
-pub hagc::HagcComponentMixing::Custom
-pub hagc::HagcComponentMixing::Custom::blue: f32
-pub hagc::HagcComponentMixing::Custom::component: f32
-pub hagc::HagcComponentMixing::Custom::green: f32
-pub hagc::HagcComponentMixing::Custom::max: f32
-pub hagc::HagcComponentMixing::Custom::min: f32
-pub hagc::HagcComponentMixing::Custom::red: f32
-pub hagc::HagcComponentMixing::MaxAndMean
-pub hagc::HagcComponentMixing::MaxRgb
-pub hagc::HagcComponentMixing::PerComponent
-pub hagc::HagcError::InvalidChromaticities
-pub hagc::HagcError::InvalidComponentMixing
-pub hagc::HagcError::InvalidControlPointCount(usize)
-pub hagc::HagcError::InvalidHeader
-pub hagc::HagcError::InvalidHeadroom
-pub hagc::HagcError::InvalidReferenceWhite
-pub hagc::HagcError::NonMonotonicControlPoints
-pub hagc::HagcError::NonZeroReservedBits
-pub hagc::HagcError::TooManyAlternates(u8)
-pub hagc::HagcError::UnexpectedEof
-pub hagc::HagcError::UnsupportedVersion(u8)
-pub hagc::HagcAlternate::curve: hagc::HagcGainCurve
-pub hagc::HagcAlternate::hdr_headroom: f32
-pub hagc::HagcAlternate::mixing: hagc::HagcComponentMixing
-pub hagc::HagcControlPoint::m: f32
-pub hagc::HagcControlPoint::x: f32
-pub hagc::HagcControlPoint::y: f32
-pub fn hagc::HagcGainCurve::eval(&self, f32) -> f32
-pub fn hagc::HagcGainCurve::from_pchip_points(&[(f32, f32)]) -> core::result::Result<Self, whereat::at::At<hagc::HagcError>>
-pub fn hagc::HagcGainCurve::new(alloc::vec::Vec<hagc::HagcControlPoint>) -> core::result::Result<Self, whereat::at::At<hagc::HagcError>>
-pub fn hagc::HagcGainCurve::points(&self) -> &[hagc::HagcControlPoint]
-pub fn hagc::HagcMetadata::alternates(&self) -> &[hagc::HagcAlternate]
-pub const fn hagc::HagcMetadata::baseline_hdr_headroom(&self) -> f32 [also: (root)]
-pub const fn hagc::HagcMetadata::chromaticities(&self) -> hagc::HagcChromaticities [also: (root)]
-pub fn hagc::HagcMetadata::compile(&self, f32) -> hagc::HagcTonemapper
-pub fn hagc::HagcMetadata::from_icc_hagc_tag(&[u8]) -> core::result::Result<Self, whereat::at::At<hagc::HagcError>>
-pub fn hagc::HagcMetadata::from_st2094_50_bytes(&[u8]) -> core::result::Result<Self, whereat::at::At<hagc::HagcError>>
-pub const fn hagc::HagcMetadata::hdr_reference_white(&self) -> f32 [also: (root)]
-pub fn hagc::HagcMetadata::new(f32, hagc::HagcChromaticities, alloc::vec::Vec<hagc::HagcAlternate>) -> core::result::Result<Self, whereat::at::At<hagc::HagcError>>
-pub fn hagc::HagcMetadata::reference_white_tone_map(f32) -> core::result::Result<Self, whereat::at::At<hagc::HagcError>>
-pub fn hagc::HagcMetadata::to_icc_hagc_tag(&self) -> alloc::vec::Vec<u8>
-pub fn hagc::HagcMetadata::to_st2094_50_bytes(&self) -> alloc::vec::Vec<u8>
-pub const fn hagc::HagcMetadata::tone_map_enabled(&self) -> bool [also: (root)]
-pub const fn hagc::HagcMetadata::uses_reference_white_tone_mapping(&self) -> bool [also: (root)]
-pub fn hagc::HagcMetadata::with_hdr_reference_white(self, f32) -> core::result::Result<Self, whereat::at::At<hagc::HagcError>>
-pub fn hagc::HagcTonemapper::from_metadata(&hagc::HagcMetadata, f32) -> Self
-pub const fn hagc::HagcTonemapper::target_headroom(&self) -> f32 [also: (root)]
-pub const fn hagc::Rwtmo::content_headroom(&self) -> f32 [also: (root)]
-pub fn hagc::Rwtmo::from_headroom(f32, f32) -> core::result::Result<Self, whereat::at::At<hagc::HagcError>>
-pub fn hagc::Rwtmo::from_nits(zenpixels::hdr::Nits, zenpixels::hdr::DiffuseWhite, f32) -> core::result::Result<Self, whereat::at::At<hagc::HagcError>>
-pub const fn hagc::Rwtmo::target_headroom(&self) -> f32 [also: (root)]
-pub const hagc::DEFAULT_HDR_REFERENCE_WHITE_NITS: f32
-pub const hagc::ICC_HAGC_TAG_SIGNATURE: [u8; 4]
-pub const hagc::ICC_HAGC_TYPE_SIGNATURE: [u8; 4]
-pub const hagc::MAX_ALTERNATE_IMAGES: usize
-pub const hagc::MAX_CONTROL_POINTS: usize
-pub const hagc::MAX_HDR_HEADROOM_STOPS: f32
 #[non_exhaustive] pub enum AgxDisplayError
 pub AgxDisplayError::InvalidExposureEv
 pub AgxDisplayError::PeakBelowDiffuseWhite
@@ -172,34 +108,6 @@ pub EetfSpace::Ictcp
 pub EetfSpace::MaxRgb
 pub EetfSpace::Rgb
 pub EetfSpace::Yrgb
-#[non_exhaustive] pub enum HagcChromaticities [also: hagc]
-pub HagcChromaticities::Bt2020
-pub HagcChromaticities::Bt709
-pub HagcChromaticities::Custom([f32; 8])
-pub HagcChromaticities::DisplayP3
-#[non_exhaustive] pub enum HagcComponentMixing [also: hagc]
-pub HagcComponentMixing::Custom
-pub HagcComponentMixing::Custom::blue: f32
-pub HagcComponentMixing::Custom::component: f32
-pub HagcComponentMixing::Custom::green: f32
-pub HagcComponentMixing::Custom::max: f32
-pub HagcComponentMixing::Custom::min: f32
-pub HagcComponentMixing::Custom::red: f32
-pub HagcComponentMixing::MaxAndMean
-pub HagcComponentMixing::MaxRgb
-pub HagcComponentMixing::PerComponent
-#[non_exhaustive] pub enum HagcError [also: hagc]
-pub HagcError::InvalidChromaticities
-pub HagcError::InvalidComponentMixing
-pub HagcError::InvalidControlPointCount(usize)
-pub HagcError::InvalidHeader
-pub HagcError::InvalidHeadroom
-pub HagcError::InvalidReferenceWhite
-pub HagcError::NonMonotonicControlPoints
-pub HagcError::NonZeroReservedBits
-pub HagcError::TooManyAlternates(u8)
-pub HagcError::UnexpectedEof
-pub HagcError::UnsupportedVersion(u8)
 #[non_exhaustive] pub enum ToneMapCurve [also: curves]
 pub ToneMapCurve::AcesAp1
 pub ToneMapCurve::Agx(curves::AgxLook)
@@ -299,31 +207,6 @@ pub const fn FilmicSplinePipelineManaged::primaries(&self) -> zenpixels::color::
 pub const fn FilmicSplinePipelineManaged::with_config(self, FilmicSplineConfig) -> Self
 pub const fn FilmicSplinePipelineManaged::with_diffuse_white(self, zenpixels::hdr::DiffuseWhite) -> Self
 pub const fn FilmicSplinePipelineManaged::with_primaries(self, zenpixels::color::Primaries) -> Self
-pub struct HagcAlternate [also: hagc]
-pub HagcAlternate::curve: hagc::HagcGainCurve
-pub HagcAlternate::hdr_headroom: f32
-pub HagcAlternate::mixing: hagc::HagcComponentMixing
-pub struct HagcControlPoint [also: hagc]
-pub HagcControlPoint::m: f32
-pub HagcControlPoint::x: f32
-pub HagcControlPoint::y: f32
-pub struct HagcGainCurve [also: hagc]
-pub fn hagc::HagcGainCurve::eval(&self, f32) -> f32
-pub fn hagc::HagcGainCurve::from_pchip_points(&[(f32, f32)]) -> core::result::Result<Self, whereat::at::At<hagc::HagcError>>
-pub fn hagc::HagcGainCurve::new(alloc::vec::Vec<hagc::HagcControlPoint>) -> core::result::Result<Self, whereat::at::At<hagc::HagcError>>
-pub fn hagc::HagcGainCurve::points(&self) -> &[hagc::HagcControlPoint]
-pub struct HagcMetadata [also: hagc]
-pub fn hagc::HagcMetadata::alternates(&self) -> &[hagc::HagcAlternate]
-pub fn hagc::HagcMetadata::compile(&self, f32) -> hagc::HagcTonemapper
-pub fn hagc::HagcMetadata::from_icc_hagc_tag(&[u8]) -> core::result::Result<Self, whereat::at::At<hagc::HagcError>>
-pub fn hagc::HagcMetadata::from_st2094_50_bytes(&[u8]) -> core::result::Result<Self, whereat::at::At<hagc::HagcError>>
-pub fn hagc::HagcMetadata::new(f32, hagc::HagcChromaticities, alloc::vec::Vec<hagc::HagcAlternate>) -> core::result::Result<Self, whereat::at::At<hagc::HagcError>>
-pub fn hagc::HagcMetadata::reference_white_tone_map(f32) -> core::result::Result<Self, whereat::at::At<hagc::HagcError>>
-pub fn hagc::HagcMetadata::to_icc_hagc_tag(&self) -> alloc::vec::Vec<u8>
-pub fn hagc::HagcMetadata::to_st2094_50_bytes(&self) -> alloc::vec::Vec<u8>
-pub fn hagc::HagcMetadata::with_hdr_reference_white(self, f32) -> core::result::Result<Self, whereat::at::At<hagc::HagcError>>
-pub struct HagcTonemapper [also: hagc]
-pub fn hagc::HagcTonemapper::from_metadata(&hagc::HagcMetadata, f32) -> Self
 pub struct Mobius
 pub fn Mobius::from_peaks(zenpixels::hdr::Nits, zenpixels::hdr::Nits, f32) -> Self
 pub const fn Mobius::knee(&self) -> f32
@@ -333,9 +216,6 @@ pub const fn Mobius::peak_ratio(&self) -> f32
 pub const fn Mobius::pipeline_managed(f32) -> MobiusPipelineManaged
 #[non_exhaustive] pub struct MobiusPipelineManaged
 pub const fn MobiusPipelineManaged::knee(&self) -> f32
-pub struct Rwtmo [also: hagc]
-pub fn hagc::Rwtmo::from_headroom(f32, f32) -> core::result::Result<Self, whereat::at::At<hagc::HagcError>>
-pub fn hagc::Rwtmo::from_nits(zenpixels::hdr::Nits, zenpixels::hdr::DiffuseWhite, f32) -> core::result::Result<Self, whereat::at::At<hagc::HagcError>>
 pub const DEFAULT_MOBIUS_KNEE: f32
 pub trait ToneMap
 pub fn ToneMap::map_into(&self, &[f32], &mut [f32], u8)
@@ -346,60 +226,36 @@ pub fn ToneMap::map_strip(&self, &mut [[f32; 3]])
 pub fn ToneMap::map_view_mut(&self, &mut zenpixels::pixel::view::PixelViewMut<'_>) -> core::result::Result<(), whereat::at::At<zenpixels_convert::error::ConvertError>>
 pub type Bt2390 = Bt2408
 
-## trait impls (34 types)
+## trait impls (24 types)
 
 &T: gainmap::LumaToneMap
-AgxDisplay: Clone, Copy, Debug, Forget, Move
-AgxDisplayError: Clone, Copy, Debug, Display, Eq, Error, Forget, Move, PartialEq
-AnchoredCurve: Clone, Copy, Debug, Forget, Move, PartialEq, ToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
-Bt2408: Clone, Copy, Debug, Forget, Move, ToneMap, gainmap::LumaToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
-Bt2408PipelineManaged: Clone, Copy, Debug, Default, Forget, Move, PartialEq, zenpixels_convert::tonemap::tone_mapper::ToneMapper
-Bt2446B: Clone, Copy, Debug, Forget, Move, ToneMap, gainmap::LumaToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
-Bt2446BPipelineManaged: Clone, Copy, Debug, Default, Eq, Forget, Move, PartialEq, zenpixels_convert::tonemap::tone_mapper::ToneMapper
-Bt2446C: Clone, Copy, Debug, Forget, Move, ToneMap, gainmap::LumaToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
-Bt2446CPipelineManaged: Clone, Copy, Debug, Default, Forget, Move, PartialEq, zenpixels_convert::tonemap::tone_mapper::ToneMapper
-EetfSpace: Clone, Copy, Debug, Default, Eq, Forget, Move, PartialEq
-FilmicSpline: Clone, Copy, Debug, Forget, Move, ToneMap, gainmap::LumaToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
-FilmicSplineConfig: Clone, Copy, Debug, Default, Forget, Move, PartialEq
-FilmicSplinePipelineManaged: Clone, Copy, Debug, Default, Forget, Move, PartialEq, zenpixels_convert::tonemap::tone_mapper::ToneMapper
-Mobius: Clone, Copy, Debug, Forget, Move, PartialEq, ToneMap, gainmap::LumaToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
-MobiusPipelineManaged: Clone, Copy, Debug, Default, Forget, Move, PartialEq, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+AgxDisplay: Clone, Copy, Debug
+AgxDisplayError: Clone, Copy, Debug, Display, Eq, Error, PartialEq
+AnchoredCurve: Clone, Copy, Debug, PartialEq, ToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+Bt2408: Clone, Copy, Debug, ToneMap, gainmap::LumaToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+Bt2408PipelineManaged: Clone, Copy, Debug, Default, PartialEq, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+Bt2446B: Clone, Copy, Debug, ToneMap, gainmap::LumaToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+Bt2446BPipelineManaged: Clone, Copy, Debug, Default, Eq, PartialEq, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+Bt2446C: Clone, Copy, Debug, ToneMap, gainmap::LumaToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+Bt2446CPipelineManaged: Clone, Copy, Debug, Default, PartialEq, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+EetfSpace: Clone, Copy, Debug, Default, Eq, PartialEq
+FilmicSpline: Clone, Copy, Debug, ToneMap, gainmap::LumaToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+FilmicSplineConfig: Clone, Copy, Debug, Default, PartialEq
+FilmicSplinePipelineManaged: Clone, Copy, Debug, Default, PartialEq, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+Mobius: Clone, Copy, Debug, PartialEq, ToneMap, gainmap::LumaToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+MobiusPipelineManaged: Clone, Copy, Debug, Default, PartialEq, zenpixels_convert::tonemap::tone_mapper::ToneMapper
 alloc::boxed::Box<T>: gainmap::LumaToneMap
-curves::AgxLook: Clone, Copy, Debug, Eq, Forget, Move, PartialEq
-curves::ToneMapCurve: Clone, Copy, Debug, Eq, Forget, Move, PartialEq, ToneMap, gainmap::LumaToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
-gainmap::LumaFn<F>: Forget, Move, f32> gainmap::LumaToneMap
-gainmap::LumaGainMapSplitter<T>: Forget, Move
-gainmap::SplitConfig: Clone, Copy, Debug, Default, Forget, Move, PartialEq
-gainmap::SplitStats: Clone, Copy, Debug, Default, Forget, Move, PartialEq
-gainmap::U8GainMapSplit: Clone, Debug, Forget, Move
-hagc::HagcAlternate: Clone, Debug, Forget, Move, PartialEq
-hagc::HagcChromaticities: Clone, Copy, Debug, Forget, Move, PartialEq
-hagc::HagcComponentMixing: Clone, Copy, Debug, Forget, Move, PartialEq
-hagc::HagcControlPoint: Clone, Copy, Debug, Forget, Move, PartialEq
-hagc::HagcError: Clone, Copy, Debug, Display, Eq, Error, Forget, Move, PartialEq
-hagc::HagcGainCurve: Clone, Debug, Forget, Move, PartialEq
-hagc::HagcMetadata: Clone, Debug, Forget, Move, PartialEq
-hagc::HagcTonemapper: Clone, Debug, Forget, Move, ToneMap
-hagc::Rwtmo: Clone, Debug, Forget, Move, ToneMap
+curves::AgxLook: Clone, Copy, Debug, Eq, PartialEq
+curves::ToneMapCurve: Clone, Copy, Debug, Eq, PartialEq, ToneMap, gainmap::LumaToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+gainmap::LumaFn<F>: f32> gainmap::LumaToneMap
+gainmap::SplitConfig: Clone, Copy, Debug, Default, PartialEq
+gainmap::SplitStats: Clone, Copy, Debug, Default, PartialEq
+gainmap::U8GainMapSplit: Clone, Debug
 zenpixels_convert::tonemap::bt2446a::Bt2446A: ToneMap, gainmap::LumaToneMap
 
 ## auto traits
 
-14 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
-AgxDisplay: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
-AnchoredCurve: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
-Bt2408: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
-Bt2408PipelineManaged: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
-Bt2446B: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
-Bt2446C: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
-FilmicSpline: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
-FilmicSplinePipelineManaged: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
-Mobius: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
+19 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
 gainmap::LumaFn<F>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
 gainmap::LumaGainMapSplitter<T>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
-gainmap::U8GainMapSplit: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
-hagc::HagcAlternate: !Freeze !Send !Sync !Unpin !UnwindSafe
-hagc::HagcGainCurve: !Freeze !Send !Sync !Unpin !UnwindSafe
-hagc::HagcMetadata: !Freeze !Send !Sync !Unpin !UnwindSafe
-hagc::HagcTonemapper: !Freeze !Send !Sync !Unpin !UnwindSafe
-hagc::Rwtmo: !Freeze !Send !Sync !Unpin !UnwindSafe
+gainmap::U8GainMapSplit: !RefUnwindSafe !UnwindSafe

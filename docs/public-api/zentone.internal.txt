@@ -10,7 +10,7 @@
 ## summary
 #
 #   inherent methods                            5
-#   trait roster entries (type × trait)        34
+#   trait roster entries (type × trait)        35
 #
 # per-module pub lines:
 #   (root)                            1
@@ -24,9 +24,9 @@ pub fn FilmicSpline::apply_spline(&self, f32) -> f32
 pub fn curves::AgxLook::assert_fields_are_eq(&self)
 pub fn curves::ToneMapCurve::assert_fields_are_eq(&self)
 pub fn experimental::Error::assert_fields_are_eq(&self)
-pub fn hagc::HagcError::assert_fields_are_eq(&self)
+pub fn hagc::Error::assert_fields_are_eq(&self)
 
-## trait impls (34 types)
+## trait impls (35 types)
 
 AgxCustomLook: TrivialClone
 AgxDisplay: TrivialClone
@@ -58,7 +58,8 @@ experimental::aces_encodings::AscCdl: TrivialClone
 experimental::aces_encodings::ReferenceGamutCompression: TrivialClone
 gainmap::SplitConfig: TrivialClone
 gainmap::SplitStats: TrivialClone
-hagc::HagcChromaticities: TrivialClone
-hagc::HagcComponentMixing: TrivialClone
-hagc::HagcControlPoint: TrivialClone
-hagc::HagcError: TrivialClone
+hagc::Chromaticities: TrivialClone
+hagc::ComponentMixing: TrivialClone
+hagc::ControlPoint: TrivialClone
+hagc::Error: TrivialClone
+hagc::RwtmoPipelineManaged: TrivialClone

@@ -1,5 +1,5 @@
 # zentone public API — additions from non-default features
-# features: avx512,bt2446a,custom-agx,experimental,jzazbz,std,tone-map-spaces
+# features: avx512,bt2446a,custom-agx,experimental,hagc,jzazbz,std,tone-map-spaces
 # (regenerated on every `cargo test` by zenutils-apidoc; ZEN_API_DOC=check verifies, =off skips).
 # Encodings: crate-name prefix stripped; auto traits collapse to a
 # count + exceptions; trait impls collapse to one roster line per
@@ -9,23 +9,23 @@
 
 ## summary
 #
-#   pub modules                                 4
-#   pub types (struct/enum/trait/alias)        25
-#   pub consts/statics                         39
+#   pub modules                                 5
+#   pub types (struct/enum/trait/alias)        35
+#   pub consts/statics                         71
 #   free functions                             21
-#   inherent methods                           62
-#   struct fields                              53
-#   enum variants                              23
-#   trait roster entries (type × trait)       130
-#   auto-trait-complete types                  13
-#   auto-trait exceptions                       9
+#   inherent methods                           79
+#   struct fields                              62
+#   enum variants                              41
+#   trait roster entries (type × trait)       129
+#   auto-trait-complete types                  32
 #
 # per-module pub lines:
-#   (root)                           19
+#   (root)                           45
 #   curves                            1
 #   experimental                    207
+#   hagc                             61
 
-## items (211 lines)
+## items (297 lines)
 
 pub curves::AgxLook::Custom(AgxCustomLook)
 pub mod experimental
@@ -110,7 +110,6 @@ pub fn experimental::DisplayEotf::decode(self, f32) -> f32
 pub fn experimental::DisplayEotf::decode_rgb(self, [f32; 3]) -> [f32; 3]
 pub fn experimental::DisplayEotf::encode(self, f32) -> f32
 pub fn experimental::DisplayEotf::encode_rgb(self, [f32; 3]) -> [f32; 3]
-#[non_exhaustive] pub enum experimental::Error
 pub experimental::Error::BufferTooSmall
 pub experimental::Error::BufferTooSmall::actual: usize
 pub experimental::Error::BufferTooSmall::required: usize
@@ -221,6 +220,93 @@ pub fn experimental::StreamingTonemapper::rows_ready(&self) -> u32
 pub const experimental::ACES_OUTPUT_TRANSFORM_IDS: [&str; 54]
 pub const experimental::DCDM_LINEAR_SCALE: f32
 pub type experimental::Result<T> = core::result::Result<T, whereat::at::At<experimental::Error>>
+pub mod hagc
+#[non_exhaustive] pub enum hagc::Chromaticities
+pub hagc::Chromaticities::Bt2020
+pub hagc::Chromaticities::Bt709
+pub hagc::Chromaticities::Custom([f32; 8])
+pub hagc::Chromaticities::DisplayP3
+pub const fn hagc::Chromaticities::to_primaries(self) -> core::option::Option<zenpixels::color::Primaries>
+pub const fn hagc::Chromaticities::xy_coords(self) -> [f32; 8]
+#[non_exhaustive] pub enum hagc::Error [also: experimental]
+pub hagc::Error::InvalidChromaticities
+pub hagc::Error::InvalidComponentMixing
+pub hagc::Error::InvalidControlPoint
+pub hagc::Error::InvalidControlPoint::index: usize
+pub hagc::Error::InvalidControlPointCount(usize)
+pub hagc::Error::InvalidHeader
+pub hagc::Error::InvalidHeadroom
+pub hagc::Error::InvalidReferenceWhite
+pub hagc::Error::NonMonotonicControlPoints
+pub hagc::Error::NonZeroReservedBits
+pub hagc::Error::QuantizationCollision
+pub hagc::Error::TooManyAlternates(usize)
+pub hagc::Error::UnexpectedEof
+pub hagc::Error::UnrepresentableGainSign
+pub hagc::Error::UnrepresentableGainSign::alternate: usize
+pub hagc::Error::UnrepresentableGainSign::index: usize
+pub hagc::Error::UnsupportedVersion(u8)
+pub struct hagc::Alternate
+pub hagc::Alternate::curve: hagc::GainCurve
+pub hagc::Alternate::hdr_headroom: f32
+pub hagc::Alternate::mixing: hagc::ComponentMixing
+pub struct hagc::ComponentMixing
+pub fn hagc::ComponentMixing::custom(f32, f32, f32, f32, f32, f32) -> core::result::Result<Self, whereat::at::At<hagc::Error>>
+pub const fn hagc::ComponentMixing::is_achromatic(&self) -> bool
+pub const fn hagc::ComponentMixing::max_and_mean() -> Self
+pub const fn hagc::ComponentMixing::max_rgb() -> Self
+pub const fn hagc::ComponentMixing::mixing_type(&self) -> u8
+pub const fn hagc::ComponentMixing::normalized_weights(&self) -> [f32; 6]
+pub const fn hagc::ComponentMixing::per_component() -> Self
+pub const fn hagc::ComponentMixing::raw_weights(&self) -> [f32; 6]
+pub struct hagc::ControlPoint
+pub hagc::ControlPoint::m: f32
+pub hagc::ControlPoint::x: f32
+pub hagc::ControlPoint::y: f32
+pub struct hagc::GainCurve
+pub fn hagc::GainCurve::eval(&self, f32) -> f32
+pub fn hagc::GainCurve::from_pchip_points(&[(f32, f32)]) -> core::result::Result<Self, whereat::at::At<hagc::Error>>
+pub const fn hagc::GainCurve::is_pchip(&self) -> bool
+pub fn hagc::GainCurve::new(alloc::vec::Vec<hagc::ControlPoint>) -> core::result::Result<Self, whereat::at::At<hagc::Error>>
+pub fn hagc::GainCurve::points(&self) -> &[hagc::ControlPoint]
+pub struct hagc::HagcToneMap
+pub const fn hagc::HagcToneMap::baseline_headroom(&self) -> f32
+pub const fn hagc::HagcToneMap::chromaticities(&self) -> hagc::Chromaticities
+pub const fn hagc::HagcToneMap::reference_white(&self) -> zenpixels::hdr::DiffuseWhite
+pub const fn hagc::HagcToneMap::target_headroom(&self) -> f32
+pub struct hagc::Metadata
+pub fn hagc::Metadata::alternates(&self) -> &[hagc::Alternate]
+pub const fn hagc::Metadata::baseline_hdr_headroom(&self) -> f32
+pub const fn hagc::Metadata::chromaticities(&self) -> hagc::Chromaticities
+pub fn hagc::Metadata::compile(&self, f32) -> hagc::HagcToneMap
+pub fn hagc::Metadata::compile_icc(&self, f32) -> hagc::HagcToneMap
+pub const fn hagc::Metadata::hdr_reference_white(&self) -> zenpixels::hdr::DiffuseWhite
+pub fn hagc::Metadata::new(f32, hagc::Chromaticities, alloc::vec::Vec<hagc::Alternate>) -> core::result::Result<Self, whereat::at::At<hagc::Error>>
+pub fn hagc::Metadata::reference_white_tone_map(f32) -> core::result::Result<Self, whereat::at::At<hagc::Error>>
+pub const fn hagc::Metadata::tone_map_enabled(&self) -> bool
+pub const fn hagc::Metadata::uses_reference_white_tone_mapping(&self) -> bool
+pub fn hagc::Metadata::with_hdr_reference_white(self, zenpixels::hdr::DiffuseWhite) -> core::result::Result<Self, whereat::at::At<hagc::Error>>
+pub fn hagc::Metadata::from_icc_hagc_tag(&[u8]) -> core::result::Result<Self, whereat::at::At<hagc::Error>>
+pub fn hagc::Metadata::from_st2094_50_bytes(&[u8]) -> core::result::Result<Self, whereat::at::At<hagc::Error>>
+pub fn hagc::Metadata::to_icc_hagc_tag(&self) -> core::result::Result<alloc::vec::Vec<u8>, whereat::at::At<hagc::Error>>
+pub fn hagc::Metadata::to_st2094_50_bytes(&self) -> core::result::Result<alloc::vec::Vec<u8>, whereat::at::At<hagc::Error>>
+pub struct hagc::Rwtmo
+pub const fn hagc::Rwtmo::content_headroom(&self) -> f32
+pub fn hagc::Rwtmo::from_headroom(f32, f32) -> core::result::Result<Self, whereat::at::At<hagc::Error>>
+pub fn hagc::Rwtmo::from_nits(zenpixels::hdr::Nits, zenpixels::hdr::DiffuseWhite, f32) -> core::result::Result<Self, whereat::at::At<hagc::Error>>
+pub const fn hagc::Rwtmo::pipeline_managed() -> hagc::RwtmoPipelineManaged
+pub const fn hagc::Rwtmo::reference_white(&self) -> zenpixels::hdr::DiffuseWhite
+pub const fn hagc::Rwtmo::target_headroom(&self) -> f32
+#[non_exhaustive] pub struct hagc::RwtmoPipelineManaged
+pub const fn hagc::RwtmoPipelineManaged::diffuse_white(&self) -> zenpixels::hdr::DiffuseWhite
+pub const fn hagc::RwtmoPipelineManaged::with_diffuse_white(self, zenpixels::hdr::DiffuseWhite) -> Self
+pub const hagc::ICC_HAGC_TAG_SIGNATURE: [u8; 4]
+pub const hagc::ICC_HAGC_TYPE_SIGNATURE: [u8; 4]
+pub const hagc::MAX_ALTERNATE_IMAGES: usize
+pub const hagc::MAX_CONTROL_POINTS: usize
+pub const hagc::MAX_CONTROL_POINT_X: f32
+pub const hagc::MAX_CONTROL_POINT_Y: f32
+pub const hagc::MAX_HDR_HEADROOM_STOPS: f32
 pub AgxLook::Custom(AgxCustomLook)
 #[non_exhaustive] pub enum AgxLookError
 pub AgxLookError::InvalidParameters
@@ -239,42 +325,42 @@ pub const fn AgxCustomLook::saturation(&self) -> [f32; 3]
 pub const fn AgxCustomLook::slope(&self) -> [f32; 3]
 pub fn AgxCustomLook::with_exposure_ev(self, f32) -> core::result::Result<Self, whereat::at::At<AgxLookError>>
 
-## trait impls (24 types)
+## trait impls (33 types)
 
-AgxCustomLook: Clone, Copy, Debug, Default, Eq, Forget, Move, PartialEq
-AgxLookError: Clone, Copy, Debug, Display, Eq, Error, Forget, Move, PartialEq
-ToneMapSpace: Clone, Copy, Debug, Default, Eq, Forget, Move, PartialEq
-experimental::Aces2Config: Clone, Copy, Debug, Default, Forget, Move, PartialEq
-experimental::Aces2DisplayEncoding: Clone, Copy, Debug, Default, Forget, Move, PartialEq
-experimental::Aces2DisplayTransform: Clone, Debug, Forget, Move, ToneMap
-experimental::Aces2OutputTransform: Clone, Debug, Forget, Move, ToneMap
-experimental::AdaptiveTonemapper: Clone, Debug, Forget, Move, ToneMap
-experimental::Chromaticities: Clone, Copy, Debug, Forget, Move, PartialEq
-experimental::DisplayEotf: Clone, Copy, Debug, Eq, Forget, Move, PartialEq
-experimental::Error: Clone, Debug, Display, Eq, Error, Forget, Move, PartialEq
-experimental::FitConfig: Clone, Debug, Default, Forget, Move
-experimental::FitStats: Clone, Debug, Default, Forget, Move
+AgxCustomLook: Clone, Copy, Debug, Default, Eq, PartialEq
+AgxLookError: Clone, Copy, Debug, Display, Eq, Error, PartialEq
+ToneMapSpace: Clone, Copy, Debug, Default, Eq, PartialEq
+experimental::Aces2Config: Clone, Copy, Debug, Default, PartialEq
+experimental::Aces2DisplayEncoding: Clone, Copy, Debug, Default, PartialEq
+experimental::Aces2DisplayTransform: Clone, Debug, ToneMap
+experimental::Aces2OutputTransform: Clone, Debug, ToneMap
+experimental::AdaptiveTonemapper: Clone, Debug, ToneMap
+experimental::Chromaticities: Clone, Copy, Debug, PartialEq
+experimental::DisplayEotf: Clone, Copy, Debug, Eq, PartialEq
+experimental::Error: Clone, Debug, Display, Eq, Error, PartialEq
+experimental::FitConfig: Clone, Debug, Default
+experimental::FitStats: Clone, Debug, Default
 experimental::ProfileLuminance<'_>: ToneMap
-experimental::ProfileLuminance<'a>: Clone, Copy, Debug, Forget, Move
+experimental::ProfileLuminance<'a>: Clone, Copy, Debug
 experimental::ProfilePerChannel<'_>: ToneMap
-experimental::ProfilePerChannel<'a>: Clone, Copy, Debug, Forget, Move
-experimental::ProfileToneCurve: Clone, Debug, Forget, Move
-experimental::StreamingTonemapConfig: Clone, Debug, Default, Forget, Move
-experimental::StreamingTonemapper: Forget, Move
-experimental::aces_encodings::AscCdl: Clone, Copy, Debug, Default, Forget, Move, PartialEq
-experimental::aces_encodings::ReferenceGamutCompression: Clone, Copy, Debug, Default, Forget, Move, PartialEq
-experimental::detect::DetectedCurve: Clone, Debug, Forget, Move
-experimental::detect::DetectedParams: Clone, Debug, Forget, Move
+experimental::ProfilePerChannel<'a>: Clone, Copy, Debug
+experimental::ProfileToneCurve: Clone, Debug
+experimental::StreamingTonemapConfig: Clone, Debug, Default
+experimental::aces_encodings::AscCdl: Clone, Copy, Debug, Default, PartialEq
+experimental::aces_encodings::ReferenceGamutCompression: Clone, Copy, Debug, Default, PartialEq
+experimental::detect::DetectedCurve: Clone, Debug
+experimental::detect::DetectedParams: Clone, Debug
+hagc::Alternate: Clone, Debug, PartialEq
+hagc::Chromaticities: Clone, Copy, Debug, PartialEq
+hagc::ComponentMixing: Clone, Copy, Debug, PartialEq
+hagc::ControlPoint: Clone, Copy, Debug, PartialEq
+hagc::Error: Clone, Copy, Debug, Display, Eq, Error, PartialEq
+hagc::GainCurve: Clone, Debug, PartialEq
+hagc::HagcToneMap: Clone, Debug, ToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+hagc::Metadata: Clone, Debug, PartialEq, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+hagc::Rwtmo: Clone, Debug, ToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+hagc::RwtmoPipelineManaged: Clone, Copy, Debug, Default, PartialEq, zenpixels_convert::tonemap::tone_mapper::ToneMapper
 
 ## auto traits
 
-13 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
-experimental::Aces2DisplayTransform: !Freeze !Send !Sync !Unpin !UnwindSafe
-experimental::Aces2OutputTransform: !Freeze !Send !Sync !Unpin !UnwindSafe
-experimental::AdaptiveTonemapper: !Freeze !Send !Sync !Unpin !UnwindSafe
-experimental::Error: !Freeze !Send !Unpin !UnwindSafe
-experimental::ProfileLuminance<'a>: !Freeze !Send !Sync !Unpin !UnwindSafe
-experimental::ProfilePerChannel<'a>: !Freeze !Send !Sync !Unpin !UnwindSafe
-experimental::ProfileToneCurve: !Freeze !Send !Sync !Unpin !UnwindSafe
-experimental::StreamingTonemapper: !Freeze !Send !Sync !Unpin !UnwindSafe
-experimental::detect::DetectedCurve: !Freeze !Send !Unpin !UnwindSafe
+32 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe

@@ -230,6 +230,7 @@ mod convert_di;
 pub mod curves;
 mod filmic_spline;
 pub mod gainmap;
+#[cfg(feature = "hagc")]
 pub mod hagc;
 mod math;
 mod mobius;
@@ -258,10 +259,6 @@ pub use convert_di::{
 };
 pub use curves::{AgxLook, ToneMapCurve};
 pub use filmic_spline::{FilmicSpline, FilmicSplineConfig};
-pub use hagc::{
-    HagcAlternate, HagcChromaticities, HagcComponentMixing, HagcControlPoint, HagcError,
-    HagcGainCurve, HagcMetadata, HagcTonemapper, Rwtmo,
-};
 pub use mobius::{DEFAULT_MOBIUS_KNEE, Mobius};
 pub use tone_map::ToneMap;
 #[cfg(feature = "tone-map-spaces")]
