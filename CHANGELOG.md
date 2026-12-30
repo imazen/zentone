@@ -8,6 +8,11 @@ adheres to semver.
 
 ## [Unreleased]
 
+### Added
+
+- **Headroom Adaptive Gain Curves & RWTMO (`hagc` feature, default off):** Added opt-in `zentone::hagc` implementing SMPTE ST 2094-50:2026 / ICC `'HAGC'` binary parsing & serialization (`Metadata`, `Alternate`, `GainCurve`, `ControlPoint`, `ComponentMixing`, `Chromaticities`, `Error`), PCHIP Clause C.3.9 slope derivation, ISO 22028-5 / Clause C.3.8 Reference White Tone Mapping Operator (`Rwtmo`, `RwtmoPipelineManaged`), `HagcToneMap` (with SMPTE identity via `compile` and ICC §0.1.2.6 zero-alternate clamp via `compile_icc`), and full `zenpixels_convert::ToneMapper` DI integration.
+- **`Bt2408::for_headroom`:** Added headroom-parameterized BT.2390 / BT.2408 `MaxRgb` constructor accepting `(source_peak, DiffuseWhite, target_headroom_stops)`.
+
 ### QUEUED BREAKING CHANGES
 
 <!-- Breaking changes that will ship together in the next major (or minor for 0.x) release.

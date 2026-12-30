@@ -768,3 +768,65 @@ fn selectable_tone_mapping_spaces_work_in_row_and_pixel_plans() {
         assert_ne!(results[1].1, results[2].1);
     }
 }
+
+#[cfg(feature = "hagc")]
+#[test]
+fn row_plan_hagc_and_rwtmo_di_integration() {
+    use zentone::hagc::{Chromaticities, Metadata, Rwtmo};
+
+    let ramp = [0.0_f32, 18.0, 50.0, 203.0, 500.0, 1000.0];
+    let src_bytes = pq_u16_ramp_bytes(&ramp);
+    let src_fmt = PixelFormat::RGB16_BT2100_PQ;
+    let dst_fmt = PixelFormat::RGB8_SRGB;
+    let peak = Some(nits(1000.0));
+
+    let meta = Metadata::reference_white_tone_map(2.3004).unwrap();
+    let compiled = meta.compile(0.0);
+    let rwtmo_baked = Rwtmo::from_nits(nits(1000.0), DiffuseWhite::BT2408, 0.0).unwrap();
+    let rwtmo_managed = Rwtmo::pipeline_managed();
+
+    let mappers: Vec<(&'static str, Arc<dyn ToneMapper>)> = vec![
+        ("rwtmo-baked", Arc::new(rwtmo_baked)),
+        ("rwtmo-managed", Arc::new(rwtmo_managed)),
+        ("hagc-metadata", Arc::new(meta)),
+        ("hagc-compiled", Arc::new(compiled)),
+    ];
+
+    for (label, mapper) in mappers {
+        let policy = sdr_policy().with_tone_mapper(mapper);
+        let plan = RowPlan::build(&src_fmt, &dst_fmt, &policy, peak)
+            .unwrap_or_else(|e| panic!("{label}: RowPlan::build failed: {e}"));
+        let mut dst = vec![0u8; ramp.len() * 3];
+        plan.convert_row(&src_bytes, &mut dst, ramp.len() as u32)
+            .unwrap();
+        // Black stays black; 1000-nit peak reaches near SDR white (255).
+        assert_eq!(&dst[..3], &[0, 0, 0], "{label}: black shifted");
+        let peak_px = &dst[(ramp.len() - 1) * 3..];
+        assert!(
+            peak_px[0] >= 245,
+            "{label}: 1000-nit peak should hit SDR white (~255), got {peak_px:?}"
+        );
+        // Monotonic neutral ramp.
+        let mut prev = 0u8;
+        let (pixels, _) = dst.as_chunks::<3>();
+        for px in pixels {
+            assert!(px[0] >= prev, "{label}: non-monotonic ramp {dst:?}");
+            prev = px[0];
+        }
+    }
+
+    // Custom chromaticities cannot be mapped to zenpixels::Primaries and must
+    // fail cleanly in prepare() instead of silently running in the wrong space.
+    let custom_meta = Metadata::new(
+        2.0,
+        Chromaticities::Custom([0.64, 0.33, 0.30, 0.60, 0.15, 0.06, 0.3127, 0.3290]),
+        Vec::new(),
+    )
+    .unwrap();
+    let policy = sdr_policy().with_tone_mapper(Arc::new(custom_meta));
+    let err = RowPlan::build(&src_fmt, &dst_fmt, &policy, peak).unwrap_err();
+    assert!(
+        matches!(err.error(), ConvertError::ToneMapperFailed),
+        "expected ToneMapperFailed for custom chromaticities, got {err:?}"
+    );
+}

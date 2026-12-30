@@ -7,9 +7,10 @@
 //! per-channel `Rgb`.
 
 use linear_srgb::default::linear_to_pq as pq_oetf;
-use zenpixels::{Nits, Primaries};
+use zenpixels::{DiffuseWhite, Nits, Primaries};
 
 use crate::ToneMap;
+use crate::math::exp2f;
 
 /// Color space in which the ITU-R BT.2390 / BT.2408 PQ-domain EETF is applied.
 ///
@@ -135,6 +136,37 @@ impl Bt2408 {
             Primaries::Bt2020,
             EetfSpace::Rgb,
         )
+    }
+
+    /// Create a BT.2390 / BT.2408 tonemapper parameterized by a [`DiffuseWhite`]
+    /// anchor (e.g. `203 cd/m²`) and a target display headroom in log2 stops
+    /// (`0.0` = SDR, `2.3004` ≈ 1000 nits at 203-nit white).
+    ///
+    /// Computes `target_peak = (reference_white * 2^target_headroom_stops).min(10_000)`
+    /// (with `NaN` / `-inf` stops treated as `0.0` and `+inf` clamped to `6.0`)
+    /// and delegates to [`Bt2408::max_rgb`] (preserving chromaticity; use
+    /// [`.with_primaries()`](Self::with_primaries) if switching spaces later).
+    ///
+    /// # Luminance scale
+    ///
+    /// Matches [`Bt2408::new`] / [`Bt2408::max_rgb`]: input `1.0 = source_peak`
+    /// and output `1.0 = target_peak` (`reference_white` sets `target_peak`; it
+    /// does not rescale input or output pixels).
+    #[must_use]
+    pub fn for_headroom(
+        source_peak: Nits,
+        reference_white: DiffuseWhite,
+        target_headroom_stops: f32,
+    ) -> Self {
+        let stops = if target_headroom_stops.is_nan() {
+            0.0
+        } else {
+            target_headroom_stops.clamp(0.0, 6.0)
+        };
+        let white_nits = reference_white.nits();
+        let dst_nits = (white_nits * exp2f(stops)).clamp(1e-3, 10_000.0);
+        let target_peak = Nits::new_positive_or_panic(dst_nits);
+        Self::max_rgb(source_peak, target_peak)
     }
 
     /// Select the [`EetfSpace`] (`Yrgb`, `MaxRgb`, `Ictcp`, or `Rgb`).
@@ -442,5 +474,26 @@ mod tests {
         assert!(extreme.ks >= 0.0);
         let out = extreme.map_rgb([0.5; 3]);
         assert!(out.iter().all(|c| c.is_finite() && *c >= 0.0));
+    }
+
+    #[test]
+    fn for_headroom_computes_target_peak_and_uses_max_rgb() {
+        let sdr = Bt2408::for_headroom(nits(1000.0), DiffuseWhite::BT2408, 0.0);
+        assert_eq!(sdr.space(), EetfSpace::MaxRgb);
+        assert!((sdr.target_peak().nits() - 203.0).abs() < 1e-3);
+
+        let two_stops = Bt2408::for_headroom(nits(4000.0), DiffuseWhite::BT2408, 2.0);
+        assert!((two_stops.target_peak().nits() - 812.0).abs() < 1e-2);
+
+        // High DiffuseWhite (> 10_000 nits) and +inf / NaN headroom must never panic.
+        let high_white = DiffuseWhite::new_or_panic(20_000.0);
+        let clamped = Bt2408::for_headroom(nits(10_000.0), high_white, 1.0);
+        assert!((clamped.target_peak().nits() - 10_000.0).abs() < 1e-3);
+
+        let inf_stops = Bt2408::for_headroom(nits(10_000.0), DiffuseWhite::BT2408, f32::INFINITY);
+        assert!((inf_stops.target_peak().nits() - 10_000.0).abs() < 1e-3);
+
+        let nan_stops = Bt2408::for_headroom(nits(1000.0), DiffuseWhite::BT2408, f32::NAN);
+        assert!((nan_stops.target_peak().nits() - 203.0).abs() < 1e-3);
     }
 }

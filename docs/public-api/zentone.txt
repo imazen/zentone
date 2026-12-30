@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zentone.txt 222 lines (supported surface) | zentone.features.txt 235 added (features: avx512,bt2446a,custom-agx,experimental,jzazbz,std,tone-map-spaces) | zentone.internal.txt 40 lines (40 hidden + 0 excluded-feature)
+# files: zentone.txt 223 lines (supported surface) | zentone.features.txt 331 added (features: avx512,bt2446a,custom-agx,experimental,hagc,jzazbz,std,tone-map-spaces) | zentone.internal.txt 40 lines (40 hidden + 0 excluded-feature)
 # arch-unique surface: (none — portable on every target)
 
 ## summary
@@ -15,7 +15,7 @@
 #   pub types (struct/enum/trait/alias)        27
 #   pub consts/statics                         68
 #   free functions                              7
-#   inherent methods                           54
+#   inherent methods                           55
 #   struct fields                              10
 #   enum variants                              23
 #   re-exports                                  5
@@ -24,11 +24,11 @@
 #   auto-trait exceptions                       3
 #
 # per-module pub lines:
-#   (root)                          153
+#   (root)                          154
 #   curves                           16
 #   gainmap                          28
 
-## items (194 lines)
+## items (195 lines)
 
 pub mod zentone
 pub use Bt2446A
@@ -130,6 +130,7 @@ pub const fn AnchoredCurve::diffuse_white(&self) -> zenpixels::hdr::DiffuseWhite
 pub const fn AnchoredCurve::new(curves::ToneMapCurve, zenpixels::hdr::DiffuseWhite) -> Self
 pub struct Bt2408
 pub const fn Bt2408::display_min(&self) -> core::option::Option<zenpixels::hdr::Nits>
+pub fn Bt2408::for_headroom(zenpixels::hdr::Nits, zenpixels::hdr::DiffuseWhite, f32) -> Self
 pub fn Bt2408::ictcp(zenpixels::hdr::Nits, zenpixels::hdr::Nits) -> Self
 pub fn Bt2408::map_nits(&self, f32) -> f32
 pub fn Bt2408::max_rgb(zenpixels::hdr::Nits, zenpixels::hdr::Nits) -> Self

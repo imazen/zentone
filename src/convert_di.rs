@@ -96,14 +96,38 @@ fn parse_peaks(
     Ok((src, dst))
 }
 
-/// Generic `StripMapper` executor wrapping any concrete [`ToneMap`] with an
-/// optional pre-curve scale factor (`1.0` for source-peak-normalized ITU
-/// curves; `ctx.source_peak_nits / ctx.target_peak_nits` for [`Mobius`];
-/// `ctx.source_peak_nits / diffuse_white.nits()` for scene-referred curves).
+/// Generic `StripMapper` executor wrapping any concrete [`ToneMap`] with
+/// optional pre-curve (`in_scale`) and post-curve (`out_scale`) scale factors:
+/// - ITU curves: `in_scale = 1.0`, `out_scale = 1.0`
+/// - [`Mobius`]: `in_scale = source_peak / target_peak`, `out_scale = 1.0`
+/// - Scene-referred curves: `in_scale = source_peak / diffuse_white`, `out_scale = 1.0`
+/// - HAGC / RWTMO: `in_scale = source_peak / white`, `out_scale = white / target_peak`
 #[derive(Debug)]
 struct ToneMapStripExecutor<T> {
     curve: T,
     in_scale: f32,
+    out_scale: f32,
+}
+
+impl<T> ToneMapStripExecutor<T> {
+    #[inline]
+    const fn in_only(curve: T, in_scale: f32) -> Self {
+        Self {
+            curve,
+            in_scale,
+            out_scale: 1.0,
+        }
+    }
+
+    #[cfg(feature = "hagc")]
+    #[inline]
+    const fn scaled(curve: T, in_scale: f32, out_scale: f32) -> Self {
+        Self {
+            curve,
+            in_scale,
+            out_scale,
+        }
+    }
 }
 
 impl<T: ToneMap + Debug + Send + Sync + UnwindSafe + RefUnwindSafe> StripMapper
@@ -136,6 +160,12 @@ impl<T: ToneMap + Debug + Send + Sync + UnwindSafe + RefUnwindSafe> StripMapper
         }
         let (strip, _) = output.as_chunks_mut::<3>();
         self.curve.map_strip(strip);
+        let out_scale = self.out_scale;
+        if (out_scale - 1.0).abs() > 1e-6 {
+            for v in output.iter_mut() {
+                *v *= out_scale;
+            }
+        }
     }
 }
 
@@ -244,10 +274,9 @@ impl ToneMapper for Bt2408 {
     ) -> Result<PreparedMapper, At<ConvertError>> {
         check_pulse(pulse)?;
         let _ = parse_peaks(self.source_peak().nits(), self.target_peak().nits())?;
-        Ok(PreparedMapper::Streaming(Box::new(ToneMapStripExecutor {
-            curve: *self,
-            in_scale: 1.0,
-        })))
+        Ok(PreparedMapper::Streaming(Box::new(
+            ToneMapStripExecutor::in_only(*self, 1.0),
+        )))
     }
 
     fn name(&self) -> &'static str {
@@ -293,10 +322,9 @@ impl ToneMapper for Bt2408PipelineManaged {
         if let Some(min_nits) = self.display_min {
             curve = curve.with_display_min(min_nits);
         }
-        Ok(PreparedMapper::Streaming(Box::new(ToneMapStripExecutor {
-            curve,
-            in_scale: 1.0,
-        })))
+        Ok(PreparedMapper::Streaming(Box::new(
+            ToneMapStripExecutor::in_only(curve, 1.0),
+        )))
     }
 
     fn name(&self) -> &'static str {
@@ -354,10 +382,9 @@ impl ToneMapper for Bt2446B {
     ) -> Result<PreparedMapper, At<ConvertError>> {
         check_pulse(pulse)?;
         let _ = parse_peaks(self.source_peak().nits(), self.target_peak().nits())?;
-        Ok(PreparedMapper::Streaming(Box::new(ToneMapStripExecutor {
-            curve: *self,
-            in_scale: 1.0,
-        })))
+        Ok(PreparedMapper::Streaming(Box::new(
+            ToneMapStripExecutor::in_only(*self, 1.0),
+        )))
     }
 
     fn name(&self) -> &'static str {
@@ -385,10 +412,9 @@ impl ToneMapper for Bt2446BPipelineManaged {
     ) -> Result<PreparedMapper, At<ConvertError>> {
         check_pulse(pulse)?;
         let (src, dst) = parse_peaks(ctx.source_peak_nits, ctx.target_peak_nits)?;
-        Ok(PreparedMapper::Streaming(Box::new(ToneMapStripExecutor {
-            curve: Bt2446B::new(src, dst),
-            in_scale: 1.0,
-        })))
+        Ok(PreparedMapper::Streaming(Box::new(
+            ToneMapStripExecutor::in_only(Bt2446B::new(src, dst), 1.0),
+        )))
     }
 
     fn name(&self) -> &'static str {
@@ -463,10 +489,9 @@ impl ToneMapper for Bt2446C {
     ) -> Result<PreparedMapper, At<ConvertError>> {
         check_pulse(pulse)?;
         let _ = parse_peaks(self.source_peak().nits(), self.target_peak().nits())?;
-        Ok(PreparedMapper::Streaming(Box::new(ToneMapStripExecutor {
-            curve: *self,
-            in_scale: 1.0,
-        })))
+        Ok(PreparedMapper::Streaming(Box::new(
+            ToneMapStripExecutor::in_only(*self, 1.0),
+        )))
     }
 
     fn name(&self) -> &'static str {
@@ -501,10 +526,9 @@ impl ToneMapper for Bt2446CPipelineManaged {
         if let Some(alpha) = self.crosstalk {
             curve = curve.with_crosstalk(alpha);
         }
-        Ok(PreparedMapper::Streaming(Box::new(ToneMapStripExecutor {
-            curve,
-            in_scale: 1.0,
-        })))
+        Ok(PreparedMapper::Streaming(Box::new(
+            ToneMapStripExecutor::in_only(curve, 1.0),
+        )))
     }
 
     fn name(&self) -> &'static str {
@@ -576,10 +600,9 @@ impl ToneMapper for Mobius {
         // `zenpixels-convert` delivers strips normalized to `1.0 = src`.
         // Rescale to `1.0 = dst` (target-peak-normalized) expected by `Mobius`.
         let in_scale = src.nits() / dst.nits();
-        Ok(PreparedMapper::Streaming(Box::new(ToneMapStripExecutor {
-            curve: *self,
-            in_scale,
-        })))
+        Ok(PreparedMapper::Streaming(Box::new(
+            ToneMapStripExecutor::in_only(*self, in_scale),
+        )))
     }
 
     fn name(&self) -> &'static str {
@@ -608,10 +631,9 @@ impl ToneMapper for MobiusPipelineManaged {
         check_pulse(pulse)?;
         let (src, dst) = parse_peaks(ctx.source_peak_nits, ctx.target_peak_nits)?;
         let in_scale = src.nits() / dst.nits();
-        Ok(PreparedMapper::Streaming(Box::new(ToneMapStripExecutor {
-            curve: Mobius::from_peaks(src, dst, self.knee),
-            in_scale,
-        })))
+        Ok(PreparedMapper::Streaming(Box::new(
+            ToneMapStripExecutor::in_only(Mobius::from_peaks(src, dst, self.knee), in_scale),
+        )))
     }
 
     fn name(&self) -> &'static str {
@@ -719,10 +741,9 @@ impl ToneMapper for FilmicSpline {
         check_pulse(pulse)?;
         let (src, _dst) = parse_peaks(ctx.source_peak_nits, ctx.target_peak_nits)?;
         let in_scale = src.nits() / self.diffuse_white().nits();
-        Ok(PreparedMapper::Streaming(Box::new(ToneMapStripExecutor {
-            curve: *self,
-            in_scale,
-        })))
+        Ok(PreparedMapper::Streaming(Box::new(
+            ToneMapStripExecutor::in_only(*self, in_scale),
+        )))
     }
 
     fn name(&self) -> &'static str {
@@ -758,10 +779,9 @@ impl ToneMapper for FilmicSplinePipelineManaged {
             .with_primaries(self.primaries)
             .with_diffuse_white(self.diffuse_white);
         let in_scale = src.nits() / dw;
-        Ok(PreparedMapper::Streaming(Box::new(ToneMapStripExecutor {
-            curve,
-            in_scale,
-        })))
+        Ok(PreparedMapper::Streaming(Box::new(
+            ToneMapStripExecutor::in_only(curve, in_scale),
+        )))
     }
 
     fn name(&self) -> &'static str {
@@ -892,10 +912,9 @@ impl ToneMapper for AnchoredCurve {
         check_pulse(pulse)?;
         let (src, _dst) = parse_peaks(ctx.source_peak_nits, ctx.target_peak_nits)?;
         let in_scale = src.nits() / self.diffuse_white.nits();
-        Ok(PreparedMapper::Streaming(Box::new(ToneMapStripExecutor {
-            curve: self.curve,
-            in_scale,
-        })))
+        Ok(PreparedMapper::Streaming(Box::new(
+            ToneMapStripExecutor::in_only(self.curve, in_scale),
+        )))
     }
 
     fn name(&self) -> &'static str {
@@ -908,5 +927,168 @@ impl ToneMapper for AnchoredCurve {
 
     fn baked_peaks(&self) -> Option<(f32, f32)> {
         None
+    }
+}
+
+// ============================================================================
+// HAGC & RWTMO (`hagc` feature, HDR-reference-white-normalized)
+// ============================================================================
+
+#[cfg(feature = "hagc")]
+impl ToneMapper for crate::hagc::Rwtmo {
+    fn requirements(&self) -> Requirements {
+        Requirements::NONE
+    }
+
+    fn prepare(
+        &self,
+        ctx: &ToneMapContext,
+        pulse: Option<&dyn Pulse>,
+    ) -> Result<PreparedMapper, At<ConvertError>> {
+        check_pulse(pulse)?;
+        let (src, dst) = parse_peaks(ctx.source_peak_nits, ctx.target_peak_nits)?;
+        let white = self.reference_white().nits();
+        let in_scale = src.nits() / white;
+        let out_scale = white / dst.nits();
+        Ok(PreparedMapper::Streaming(Box::new(
+            ToneMapStripExecutor::scaled(self.clone(), in_scale, out_scale),
+        )))
+    }
+
+    fn name(&self) -> &'static str {
+        "rwtmo"
+    }
+
+    fn working_primaries_for(&self, _target: Primaries) -> Primaries {
+        Primaries::Bt2020
+    }
+
+    fn baked_peaks(&self) -> Option<(f32, f32)> {
+        let white = self.reference_white().nits();
+        Some((
+            white * crate::math::exp2f(self.content_headroom()),
+            white * crate::math::exp2f(self.target_headroom()),
+        ))
+    }
+}
+
+#[cfg(feature = "hagc")]
+impl ToneMapper for crate::hagc::RwtmoPipelineManaged {
+    fn requirements(&self) -> Requirements {
+        Requirements::SOURCE_PEAK_ONLY
+    }
+
+    fn prepare(
+        &self,
+        ctx: &ToneMapContext,
+        pulse: Option<&dyn Pulse>,
+    ) -> Result<PreparedMapper, At<ConvertError>> {
+        check_pulse(pulse)?;
+        let (src, dst) = parse_peaks(ctx.source_peak_nits, ctx.target_peak_nits)?;
+        let white = self.diffuse_white().nits();
+        let target_stops = log2f((dst.nits() / white).max(1.0)).clamp(0.0, 6.0);
+        let curve = crate::hagc::Rwtmo::from_nits(src, self.diffuse_white(), target_stops)
+            .map_err(|_| whereat::at!(ConvertError::ToneMapperFailed))?;
+        let in_scale = src.nits() / white;
+        let out_scale = white / dst.nits();
+        Ok(PreparedMapper::Streaming(Box::new(
+            ToneMapStripExecutor::scaled(curve, in_scale, out_scale),
+        )))
+    }
+
+    fn name(&self) -> &'static str {
+        "rwtmo"
+    }
+
+    fn working_primaries_for(&self, _target: Primaries) -> Primaries {
+        Primaries::Bt2020
+    }
+
+    fn baked_peaks(&self) -> Option<(f32, f32)> {
+        None
+    }
+}
+
+#[cfg(feature = "hagc")]
+impl ToneMapper for crate::hagc::Metadata {
+    fn requirements(&self) -> Requirements {
+        Requirements::SOURCE_PEAK_ONLY
+    }
+
+    fn prepare(
+        &self,
+        ctx: &ToneMapContext,
+        pulse: Option<&dyn Pulse>,
+    ) -> Result<PreparedMapper, At<ConvertError>> {
+        check_pulse(pulse)?;
+        if self.chromaticities().to_primaries().is_none() {
+            return Err(whereat::at!(ConvertError::ToneMapperFailed));
+        }
+        let (src, dst) = parse_peaks(ctx.source_peak_nits, ctx.target_peak_nits)?;
+        let white = self.hdr_reference_white().nits();
+        let target_stops = log2f((dst.nits() / white).max(1.0)).clamp(0.0, 6.0);
+        let compiled = self.compile(target_stops);
+        let in_scale = src.nits() / white;
+        let out_scale = white / dst.nits();
+        Ok(PreparedMapper::Streaming(Box::new(
+            ToneMapStripExecutor::scaled(compiled, in_scale, out_scale),
+        )))
+    }
+
+    fn name(&self) -> &'static str {
+        "hagc"
+    }
+
+    fn working_primaries_for(&self, _target: Primaries) -> Primaries {
+        self.chromaticities()
+            .to_primaries()
+            .unwrap_or(Primaries::Bt2020)
+    }
+
+    fn baked_peaks(&self) -> Option<(f32, f32)> {
+        None
+    }
+}
+
+#[cfg(feature = "hagc")]
+impl ToneMapper for crate::hagc::HagcToneMap {
+    fn requirements(&self) -> Requirements {
+        Requirements::NONE
+    }
+
+    fn prepare(
+        &self,
+        ctx: &ToneMapContext,
+        pulse: Option<&dyn Pulse>,
+    ) -> Result<PreparedMapper, At<ConvertError>> {
+        check_pulse(pulse)?;
+        if self.chromaticities().to_primaries().is_none() {
+            return Err(whereat::at!(ConvertError::ToneMapperFailed));
+        }
+        let (src, dst) = parse_peaks(ctx.source_peak_nits, ctx.target_peak_nits)?;
+        let white = self.reference_white().nits();
+        let in_scale = src.nits() / white;
+        let out_scale = white / dst.nits();
+        Ok(PreparedMapper::Streaming(Box::new(
+            ToneMapStripExecutor::scaled(self.clone(), in_scale, out_scale),
+        )))
+    }
+
+    fn name(&self) -> &'static str {
+        "hagc"
+    }
+
+    fn working_primaries_for(&self, _target: Primaries) -> Primaries {
+        self.chromaticities()
+            .to_primaries()
+            .unwrap_or(Primaries::Bt2020)
+    }
+
+    fn baked_peaks(&self) -> Option<(f32, f32)> {
+        let white = self.reference_white().nits();
+        Some((
+            white * crate::math::exp2f(self.baseline_headroom()),
+            white * crate::math::exp2f(self.target_headroom()),
+        ))
     }
 }

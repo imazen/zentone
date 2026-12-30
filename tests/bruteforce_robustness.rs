@@ -11,7 +11,8 @@ fn nits(v: f32) -> Nits {
 }
 
 fn all_tonemappers() -> Vec<(&'static str, Box<dyn ToneMap>)> {
-    vec![
+    #[allow(unused_mut)]
+    let mut list: Vec<(&'static str, Box<dyn ToneMap>)> = vec![
         ("Narkowicz", Box::new(ToneMapCurve::Narkowicz)),
         ("HableFilmic", Box::new(ToneMapCurve::HableFilmic)),
         ("AcesAp1", Box::new(ToneMapCurve::AcesAp1)),
@@ -39,7 +40,47 @@ fn all_tonemappers() -> Vec<(&'static str, Box<dyn ToneMap>)> {
             "FilmicSpline",
             Box::new(FilmicSpline::new(&FilmicSplineConfig::default())),
         ),
-    ]
+    ];
+    #[cfg(feature = "hagc")]
+    {
+        use zentone::hagc::{
+            Alternate, Chromaticities, ComponentMixing, ControlPoint, GainCurve, Metadata, Rwtmo,
+        };
+        list.push((
+            "Rwtmo_SDR",
+            Box::new(Rwtmo::from_nits(nits(1000.0), DiffuseWhite::BT2408, 0.0).unwrap()),
+        ));
+        list.push((
+            "Rwtmo_Mid",
+            Box::new(Rwtmo::from_nits(nits(4000.0), DiffuseWhite::BT2408, 1.0).unwrap()),
+        ));
+        // Extreme steep-slope HAGC curve (M2 regression).
+        let steep = GainCurve::new(vec![
+            ControlPoint {
+                x: 0.0,
+                y: 0.0,
+                m: 11_459.0,
+            },
+            ControlPoint {
+                x: 64.0,
+                y: 0.0,
+                m: 11_459.0,
+            },
+        ])
+        .unwrap();
+        let steep_meta = Metadata::new(
+            2.0,
+            Chromaticities::Bt2020,
+            vec![Alternate {
+                hdr_headroom: 0.0,
+                mixing: ComponentMixing::max_rgb(),
+                curve: steep,
+            }],
+        )
+        .unwrap();
+        list.push(("Hagc_SteepSlope", Box::new(steep_meta.compile(0.0))));
+    }
+    list
 }
 
 /// Edge-case f32 values: zeros, subnormals, negatives, extremes, specials.

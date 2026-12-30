@@ -230,6 +230,8 @@ mod convert_di;
 pub mod curves;
 mod filmic_spline;
 pub mod gainmap;
+#[cfg(feature = "hagc")]
+pub mod hagc;
 mod math;
 mod mobius;
 mod simd;
