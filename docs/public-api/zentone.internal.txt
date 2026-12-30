@@ -9,28 +9,24 @@
 
 ## summary
 #
-#   inherent methods                           10
-#   trait roster entries (type × trait)        30
+#   inherent methods                            5
+#   trait roster entries (type × trait)        34
 #
 # per-module pub lines:
-#   (root)                            6
+#   (root)                            1
 #   curves                            2
-#   experimental                      2
+#   experimental                      1
+#   hagc                              1
 
-## items (10 lines)
+## items (5 lines)
 
-pub fn AgxDisplayError::assert_fields_are_eq(&self)
-pub fn AgxLookError::assert_fields_are_eq(&self)
-pub fn Bt2446BPipelineManaged::assert_fields_are_eq(&self)
-pub fn EetfSpace::assert_fields_are_eq(&self)
 pub fn FilmicSpline::apply_spline(&self, f32) -> f32
-pub fn ToneMapSpace::assert_fields_are_eq(&self)
 pub fn curves::AgxLook::assert_fields_are_eq(&self)
 pub fn curves::ToneMapCurve::assert_fields_are_eq(&self)
-pub fn experimental::DisplayEotf::assert_fields_are_eq(&self)
 pub fn experimental::Error::assert_fields_are_eq(&self)
+pub fn hagc::HagcError::assert_fields_are_eq(&self)
 
-## trait impls (30 types)
+## trait impls (34 types)
 
 AgxCustomLook: TrivialClone
 AgxDisplay: TrivialClone
@@ -62,3 +58,7 @@ experimental::aces_encodings::AscCdl: TrivialClone
 experimental::aces_encodings::ReferenceGamutCompression: TrivialClone
 gainmap::SplitConfig: TrivialClone
 gainmap::SplitStats: TrivialClone
+hagc::HagcChromaticities: TrivialClone
+hagc::HagcComponentMixing: TrivialClone
+hagc::HagcControlPoint: TrivialClone
+hagc::HagcError: TrivialClone

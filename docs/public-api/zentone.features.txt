@@ -16,8 +16,9 @@
 #   inherent methods                           62
 #   struct fields                              53
 #   enum variants                              23
-#   trait roster entries (type × trait)        86
-#   auto-trait-complete types                  22
+#   trait roster entries (type × trait)       130
+#   auto-trait-complete types                  13
+#   auto-trait exceptions                       9
 #
 # per-module pub lines:
 #   (root)                           19
@@ -227,7 +228,7 @@ pub AgxLookError::InvalidParameters
 pub ToneMapSpace::Jzazbz
 pub ToneMapSpace::Rgb
 pub ToneMapSpace::Yrg
-pub fn ToneMapSpace::with_mapper(self, alloc::sync::Arc<dyn zenpixels_convert::tonemap::tone_mapper::ToneMapper>) -> alloc::sync::Arc<dyn zenpixels_convert::tonemap::tone_mapper::ToneMapper>
+pub fn ToneMapSpace::with_mapper(self, alloc::rcs::arc::Arc<dyn zenpixels_convert::tonemap::tone_mapper::ToneMapper>) -> alloc::rcs::arc::Arc<dyn zenpixels_convert::tonemap::tone_mapper::ToneMapper>
 pub struct AgxCustomLook
 pub const fn AgxCustomLook::exposure_ev(&self) -> f32
 pub fn AgxCustomLook::new([f32; 3], [f32; 3], [f32; 3], [f32; 3]) -> core::result::Result<Self, whereat::at::At<AgxLookError>>
@@ -238,32 +239,42 @@ pub const fn AgxCustomLook::saturation(&self) -> [f32; 3]
 pub const fn AgxCustomLook::slope(&self) -> [f32; 3]
 pub fn AgxCustomLook::with_exposure_ev(self, f32) -> core::result::Result<Self, whereat::at::At<AgxLookError>>
 
-## trait impls (23 types)
+## trait impls (24 types)
 
-AgxCustomLook: Clone, Copy, Debug, Default, Eq, PartialEq
-AgxLookError: Clone, Copy, Debug, Display, Eq, Error, PartialEq
-ToneMapSpace: Clone, Copy, Debug, Default, Eq, PartialEq
-experimental::Aces2Config: Clone, Copy, Debug, Default, PartialEq
-experimental::Aces2DisplayEncoding: Clone, Copy, Debug, Default, PartialEq
-experimental::Aces2DisplayTransform: Clone, Debug, ToneMap
-experimental::Aces2OutputTransform: Clone, Debug, ToneMap
-experimental::AdaptiveTonemapper: Clone, Debug, ToneMap
-experimental::Chromaticities: Clone, Copy, Debug, PartialEq
-experimental::DisplayEotf: Clone, Copy, Debug, Eq, PartialEq
-experimental::Error: Clone, Debug, Display, Eq, Error, PartialEq
-experimental::FitConfig: Clone, Debug, Default
-experimental::FitStats: Clone, Debug, Default
+AgxCustomLook: Clone, Copy, Debug, Default, Eq, Forget, Move, PartialEq
+AgxLookError: Clone, Copy, Debug, Display, Eq, Error, Forget, Move, PartialEq
+ToneMapSpace: Clone, Copy, Debug, Default, Eq, Forget, Move, PartialEq
+experimental::Aces2Config: Clone, Copy, Debug, Default, Forget, Move, PartialEq
+experimental::Aces2DisplayEncoding: Clone, Copy, Debug, Default, Forget, Move, PartialEq
+experimental::Aces2DisplayTransform: Clone, Debug, Forget, Move, ToneMap
+experimental::Aces2OutputTransform: Clone, Debug, Forget, Move, ToneMap
+experimental::AdaptiveTonemapper: Clone, Debug, Forget, Move, ToneMap
+experimental::Chromaticities: Clone, Copy, Debug, Forget, Move, PartialEq
+experimental::DisplayEotf: Clone, Copy, Debug, Eq, Forget, Move, PartialEq
+experimental::Error: Clone, Debug, Display, Eq, Error, Forget, Move, PartialEq
+experimental::FitConfig: Clone, Debug, Default, Forget, Move
+experimental::FitStats: Clone, Debug, Default, Forget, Move
 experimental::ProfileLuminance<'_>: ToneMap
-experimental::ProfileLuminance<'a>: Clone, Copy, Debug
+experimental::ProfileLuminance<'a>: Clone, Copy, Debug, Forget, Move
 experimental::ProfilePerChannel<'_>: ToneMap
-experimental::ProfilePerChannel<'a>: Clone, Copy, Debug
-experimental::ProfileToneCurve: Clone, Debug
-experimental::StreamingTonemapConfig: Clone, Debug, Default
-experimental::aces_encodings::AscCdl: Clone, Copy, Debug, Default, PartialEq
-experimental::aces_encodings::ReferenceGamutCompression: Clone, Copy, Debug, Default, PartialEq
-experimental::detect::DetectedCurve: Clone, Debug
-experimental::detect::DetectedParams: Clone, Debug
+experimental::ProfilePerChannel<'a>: Clone, Copy, Debug, Forget, Move
+experimental::ProfileToneCurve: Clone, Debug, Forget, Move
+experimental::StreamingTonemapConfig: Clone, Debug, Default, Forget, Move
+experimental::StreamingTonemapper: Forget, Move
+experimental::aces_encodings::AscCdl: Clone, Copy, Debug, Default, Forget, Move, PartialEq
+experimental::aces_encodings::ReferenceGamutCompression: Clone, Copy, Debug, Default, Forget, Move, PartialEq
+experimental::detect::DetectedCurve: Clone, Debug, Forget, Move
+experimental::detect::DetectedParams: Clone, Debug, Forget, Move
 
 ## auto traits
 
-22 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+13 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+experimental::Aces2DisplayTransform: !Freeze !Send !Sync !Unpin !UnwindSafe
+experimental::Aces2OutputTransform: !Freeze !Send !Sync !Unpin !UnwindSafe
+experimental::AdaptiveTonemapper: !Freeze !Send !Sync !Unpin !UnwindSafe
+experimental::Error: !Freeze !Send !Unpin !UnwindSafe
+experimental::ProfileLuminance<'a>: !Freeze !Send !Sync !Unpin !UnwindSafe
+experimental::ProfilePerChannel<'a>: !Freeze !Send !Sync !Unpin !UnwindSafe
+experimental::ProfileToneCurve: !Freeze !Send !Sync !Unpin !UnwindSafe
+experimental::StreamingTonemapper: !Freeze !Send !Sync !Unpin !UnwindSafe
+experimental::detect::DetectedCurve: !Freeze !Send !Unpin !UnwindSafe
