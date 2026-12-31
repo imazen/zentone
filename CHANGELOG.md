@@ -12,6 +12,12 @@ adheres to semver.
 
 - **Headroom Adaptive Gain Curves & RWTMO (`hagc` feature, default off):** Added opt-in `zentone::hagc` implementing SMPTE ST 2094-50:2026 / ICC `'HAGC'` binary parsing & serialization (`Metadata`, `Alternate`, `GainCurve`, `ControlPoint`, `ComponentMixing`, `Chromaticities`, `Error`), PCHIP Clause C.3.9 slope derivation, ISO 22028-5 / Clause C.3.8 Reference White Tone Mapping Operator (`Rwtmo`, `RwtmoPipelineManaged`), `HagcToneMap` (with SMPTE identity via `compile` and ICC §0.1.2.6 zero-alternate clamp via `compile_icc`), and full `zenpixels_convert::ToneMapper` DI integration.
 - **`Bt2408::for_headroom`:** Added headroom-parameterized BT.2390 / BT.2408 `MaxRgb` constructor accepting `(source_peak, DiffuseWhite, target_headroom_stops)`.
+- **Constructors on `hagc::ControlPoint` and `hagc::Alternate`:** Marked `ControlPoint` and `Alternate` `#[non_exhaustive]` and added `const fn ControlPoint::new(x, y, m)` and `const fn Alternate::new(hdr_headroom, mixing, curve)` for forward-compatible construction.
+
+### Fixed
+
+- **HAGC `zenpixels-convert` DI SDR scaling & flag-0 fallback:** Fixed `out_scale` for `Rwtmo`, `RwtmoPipelineManaged`, `Metadata`, and `HagcToneMap` in `zenpixels_convert::ToneMapper` to use `1.0 / exp2(target_stops)` instead of `white / dst_peak_nits`, preventing 2.03×–2.54× over-brightening on 80-nit sRGB and 100-nit BT.1886 SDR targets. Flag-0 (`tone_map_enabled == false`) `Metadata` now falls back to `Rwtmo` in `ToneMapper::prepare` instead of emitting unmapped HDR.
+- **HAGC RWTMO near-equal headroom & wire quantization validation:** `build_rwtmo_alternates` now computes knot geometry in `f64` and returns an empty alternate list when `baseline_hdr_headroom < 1e-4`, and `GainCurve::from_synthesized` deduplicates collapsed knots so near-equal headroom inputs cannot trigger debug assertions. `Metadata::to_st2094_50_bytes` now rejects control-point X collisions and degenerate custom chromaticities after 16-bit wire quantization (`Error::QuantizationCollision` / `Error::InvalidChromaticities`) so serialized bytes are guaranteed to re-parse.
 
 ### QUEUED BREAKING CHANGES
 

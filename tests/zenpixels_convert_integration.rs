@@ -829,4 +829,44 @@ fn row_plan_hagc_and_rwtmo_di_integration() {
         matches!(err.error(), ConvertError::ToneMapperFailed),
         "expected ToneMapperFailed for custom chromaticities, got {err:?}"
     );
+
+    // 80-nit (sRGB nominal) and 100-nit (BT.1886) SDR targets with BT.2408 (203 nits)
+    // must NOT blow out midtones by multiplying SDR output by 203/80 = 2.54x.
+    for target_peak in [80.0_f32, 100.0, 203.0] {
+        let policy_sdr = ConvertPolicy::display_sdr(DiffuseWhite::BT2408, nits(target_peak))
+            .with_tone_mapper(Arc::new(Rwtmo::pipeline_managed()));
+        let plan = RowPlan::build(&src_fmt, &dst_fmt, &policy_sdr, peak).unwrap();
+        let mut dst = vec![0u8; ramp.len() * 3];
+        plan.convert_row(&src_bytes, &mut dst, ramp.len() as u32)
+            .unwrap();
+        // 203 nits (ramp[3]) under RWTMO maps to y_white = 0.5 linear (~188 sRGB8), NOT 255!
+        let mid_white = dst[3 * 3];
+        assert!(
+            (175..=200).contains(&mid_white),
+            "target={target_peak}: 203-nit diffuse white should stay near ~188 sRGB8, got {mid_white} (ramp={dst:?})"
+        );
+        // 1000-nit peak hits ~255.
+        assert!(
+            dst[5 * 3] >= 250,
+            "target={target_peak}: peak={}",
+            dst[5 * 3]
+        );
+    }
+
+    // Flag-0 HAGC (reference white only, tone_map_enabled = false) falls back to RWTMO
+    // in zenpixels-convert rather than emitting unmapped 4.92x HDR that clips 203 nits to 255.
+    let flag0 = Metadata::from_st2094_50_bytes(&[0x00, 0x80, 0x03, 0xF7]).unwrap();
+    assert!(!flag0.tone_map_enabled());
+    let policy_flag0 = sdr_policy().with_tone_mapper(Arc::new(flag0));
+    let plan_flag0 = RowPlan::build(&src_fmt, &dst_fmt, &policy_flag0, peak).unwrap();
+    let mut dst_flag0 = vec![0u8; ramp.len() * 3];
+    plan_flag0
+        .convert_row(&src_bytes, &mut dst_flag0, ramp.len() as u32)
+        .unwrap();
+    assert!(
+        (175..=200).contains(&dst_flag0[3 * 3]),
+        "flag-0 HAGC should RWTMO 203 nits to ~188 sRGB8, got {} (ramp={dst_flag0:?})",
+        dst_flag0[3 * 3]
+    );
+    assert!(dst_flag0[5 * 3] >= 250);
 }

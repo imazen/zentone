@@ -946,10 +946,10 @@ impl ToneMapper for crate::hagc::Rwtmo {
         pulse: Option<&dyn Pulse>,
     ) -> Result<PreparedMapper, At<ConvertError>> {
         check_pulse(pulse)?;
-        let (src, dst) = parse_peaks(ctx.source_peak_nits, ctx.target_peak_nits)?;
+        let (src, _dst) = parse_peaks(ctx.source_peak_nits, ctx.target_peak_nits)?;
         let white = self.reference_white().nits();
         let in_scale = src.nits() / white;
-        let out_scale = white / dst.nits();
+        let out_scale = 1.0 / crate::math::exp2f(self.target_headroom());
         Ok(PreparedMapper::Streaming(Box::new(
             ToneMapStripExecutor::scaled(self.clone(), in_scale, out_scale),
         )))
@@ -990,7 +990,7 @@ impl ToneMapper for crate::hagc::RwtmoPipelineManaged {
         let curve = crate::hagc::Rwtmo::from_nits(src, self.diffuse_white(), target_stops)
             .map_err(|_| whereat::at!(ConvertError::ToneMapperFailed))?;
         let in_scale = src.nits() / white;
-        let out_scale = white / dst.nits();
+        let out_scale = 1.0 / crate::math::exp2f(target_stops);
         Ok(PreparedMapper::Streaming(Box::new(
             ToneMapStripExecutor::scaled(curve, in_scale, out_scale),
         )))
@@ -1027,9 +1027,19 @@ impl ToneMapper for crate::hagc::Metadata {
         let (src, dst) = parse_peaks(ctx.source_peak_nits, ctx.target_peak_nits)?;
         let white = self.hdr_reference_white().nits();
         let target_stops = log2f((dst.nits() / white).max(1.0)).clamp(0.0, 6.0);
-        let compiled = self.compile(target_stops);
         let in_scale = src.nits() / white;
-        let out_scale = white / dst.nits();
+        let out_scale = 1.0 / crate::math::exp2f(target_stops);
+        // When an HAGC tag carries only a reference white (tone_map_enabled == false),
+        // fall back to RWTMO using its reference white rather than emitting unmapped HDR.
+        if !self.tone_map_enabled() {
+            let curve =
+                crate::hagc::Rwtmo::from_nits(src, self.hdr_reference_white(), target_stops)
+                    .map_err(|_| whereat::at!(ConvertError::ToneMapperFailed))?;
+            return Ok(PreparedMapper::Streaming(Box::new(
+                ToneMapStripExecutor::scaled(curve, in_scale, out_scale),
+            )));
+        }
+        let compiled = self.compile(target_stops);
         Ok(PreparedMapper::Streaming(Box::new(
             ToneMapStripExecutor::scaled(compiled, in_scale, out_scale),
         )))
@@ -1065,10 +1075,10 @@ impl ToneMapper for crate::hagc::HagcToneMap {
         if self.chromaticities().to_primaries().is_none() {
             return Err(whereat::at!(ConvertError::ToneMapperFailed));
         }
-        let (src, dst) = parse_peaks(ctx.source_peak_nits, ctx.target_peak_nits)?;
+        let (src, _dst) = parse_peaks(ctx.source_peak_nits, ctx.target_peak_nits)?;
         let white = self.reference_white().nits();
         let in_scale = src.nits() / white;
-        let out_scale = white / dst.nits();
+        let out_scale = 1.0 / crate::math::exp2f(self.target_headroom());
         Ok(PreparedMapper::Streaming(Box::new(
             ToneMapStripExecutor::scaled(self.clone(), in_scale, out_scale),
         )))

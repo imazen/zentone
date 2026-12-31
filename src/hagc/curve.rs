@@ -10,6 +10,7 @@ use super::{Error, MAX_CONTROL_POINT_X, MAX_CONTROL_POINT_Y, MAX_CONTROL_POINTS}
 
 /// A single control point `(x, y, m)` on an HAGC log2-gain curve.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct ControlPoint {
     /// Input linear value `x` (reference-white-normalized, in `[0.0, 64.0]`).
     pub x: f32,
@@ -17,6 +18,15 @@ pub struct ControlPoint {
     pub y: f32,
     /// Tangent slope `m = dy/dx` at `x` (finite).
     pub m: f32,
+}
+
+impl ControlPoint {
+    /// Construct a control point `(x, y, m)` on an HAGC log2-gain curve.
+    #[inline]
+    #[must_use]
+    pub const fn new(x: f32, y: f32, m: f32) -> Self {
+        Self { x, y, m }
+    }
 }
 
 /// Piecewise cubic Hermite log2-gain curve (`1..=32` control points).
@@ -56,11 +66,22 @@ impl GainCurve {
         })
     }
 
-    /// Internal constructor for synthesized RWTMO curves (pre-validated).
+    /// Internal constructor for synthesized RWTMO curves (pre-validated,
+    /// deduplicating adjacent knots that collapse to equal `x` in `f32`).
     pub(crate) fn from_synthesized(points: Vec<ControlPoint>) -> Self {
-        debug_assert!(validate_points(&points).is_ok());
+        let mut deduped: Vec<ControlPoint> = Vec::with_capacity(points.len());
+        for p in points {
+            if let Some(last) = deduped.last_mut()
+                && p.x <= last.x
+            {
+                *last = p;
+                continue;
+            }
+            deduped.push(p);
+        }
+        debug_assert!(validate_points(&deduped).is_ok());
         Self {
-            points,
+            points: deduped,
             pchip_slopes: false,
         }
     }

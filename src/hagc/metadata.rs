@@ -98,6 +98,7 @@ impl Chromaticities {
 
 /// A single alternate image gain function in HAGC metadata.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub struct Alternate {
     /// Target headroom for this alternate image, in log2 stops (`0.0..=6.0`).
     pub hdr_headroom: f32,
@@ -105,6 +106,19 @@ pub struct Alternate {
     pub mixing: ComponentMixing,
     /// Piecewise cubic Hermite log2-gain curve.
     pub curve: GainCurve,
+}
+
+impl Alternate {
+    /// Construct an alternate image gain function.
+    #[inline]
+    #[must_use]
+    pub const fn new(hdr_headroom: f32, mixing: ComponentMixing, curve: GainCurve) -> Self {
+        Self {
+            hdr_headroom,
+            mixing,
+            curve,
+        }
+    }
 }
 
 /// Complete SMPTE ST 2094-50:2026 / ICC `'HAGC'` Headroom Adaptive Gain Curve metadata.

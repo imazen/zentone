@@ -249,7 +249,11 @@ impl Metadata {
     /// - [`Error::UnrepresentableGainSign`] if any control point `y` has the
     ///   opposite sign from `(alt.hdr_headroom - baseline_hdr_headroom)`
     /// - [`Error::QuantizationCollision`] if baseline and alternate headrooms
-    ///   (or adjacent alternates) collide after `1/10_000`-stop rounding
+    ///   (or adjacent alternates) collide after `1/10_000`-stop rounding, or if
+    ///   adjacent control points collapse onto the same `1/1_000` quantized `x`
+    ///   with different quantized `y`
+    /// - [`Error::InvalidChromaticities`] if custom chromaticities become
+    ///   degenerate after `1/50_000` rounding
     /// - [`Error::InvalidComponentMixing`] if all custom mixing weights round to `0`
     pub fn to_st2094_50_bytes(&self) -> Result<Vec<u8>, At<Error>> {
         let mut out = Vec::new();
@@ -293,8 +297,16 @@ impl Metadata {
 
         if let Chromaticities::Custom(coords) = self.chromaticities {
             self.chromaticities.validate()?;
-            for c in coords {
+            let mut raw_coords = [0u16; 8];
+            let mut quant_coords = [0.0f32; 8];
+            for (k, &c) in coords.iter().enumerate() {
                 let raw = libm::roundf(c * 50_000.0).clamp(0.0, 50_000.0) as u16;
+                raw_coords[k] = raw;
+                quant_coords[k] = raw as f32 / 50_000.0;
+            }
+            // Re-validate post-quantization so serialized bytes always re-parse.
+            Chromaticities::Custom(quant_coords).validate()?;
+            for raw in raw_coords {
                 out.extend_from_slice(&raw.to_be_bytes());
             }
         }
@@ -359,12 +371,23 @@ impl Metadata {
             let curve_byte = (last_idx << 3) | ((pchip as u8) << 2);
             out.push(curve_byte);
 
+            let mut raw_xs = Vec::with_capacity(pts.len());
+            let mut raw_ys = Vec::with_capacity(pts.len());
             for p in pts {
                 let raw_x = libm::roundf(p.x * 1_000.0).clamp(0.0, 64_000.0) as u16;
+                let raw_y = libm::roundf(p.y.abs() * 10_000.0).clamp(0.0, 60_000.0) as u16;
+                if let (Some(&px), Some(&py)) = (raw_xs.last(), raw_ys.last())
+                    && (raw_x < px || (raw_x == px && raw_y != py))
+                {
+                    return Err(at!(Error::QuantizationCollision));
+                }
+                raw_xs.push(raw_x);
+                raw_ys.push(raw_y);
+            }
+            for raw_x in raw_xs {
                 out.extend_from_slice(&raw_x.to_be_bytes());
             }
-            for p in pts {
-                let raw_y = libm::roundf(p.y.abs() * 10_000.0).clamp(0.0, 60_000.0) as u16;
+            for raw_y in raw_ys {
                 out.extend_from_slice(&raw_y.to_be_bytes());
             }
             if !pchip {
