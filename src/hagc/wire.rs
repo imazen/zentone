@@ -291,11 +291,9 @@ impl Metadata {
         if self.alternates.len() > MAX_ALTERNATE_IMAGES {
             return Err(at!(Error::TooManyAlternates(self.alternates.len())));
         }
-        let num_alts = self.alternates.len() as u8;
-        let hdr_flags = (num_alts << 4) | (self.chromaticities.mode_bits() << 2);
-        out.push(hdr_flags);
 
-        if let Chromaticities::Custom(coords) = self.chromaticities {
+        // Validate and quantize custom chromaticities before emitting any bytes.
+        let custom_chrom_raw = if let Chromaticities::Custom(coords) = self.chromaticities {
             self.chromaticities.validate()?;
             let mut raw_coords = [0u16; 8];
             let mut quant_coords = [0.0f32; 8];
@@ -306,11 +304,22 @@ impl Metadata {
             }
             // Re-validate post-quantization so serialized bytes always re-parse.
             Chromaticities::Custom(quant_coords).validate()?;
-            for raw in raw_coords {
-                out.extend_from_slice(&raw.to_be_bytes());
-            }
+            Some(raw_coords)
+        } else {
+            None
+        };
+
+        struct PreparedAlt {
+            alt_raw: u16,
+            mix_header: u8,
+            mix_coeffs: [u16; 6],
+            pchip: bool,
+            raw_xs: Vec<u16>,
+            raw_ys: Vec<u16>,
+            thetas: Vec<u16>,
         }
 
+        let mut prepared = Vec::with_capacity(self.alternates.len());
         let mut prev_alt_raw: Option<u16> = None;
         for (a_idx, alt) in self.alternates.iter().enumerate() {
             let alt_raw = libm::roundf(alt.hdr_headroom * 10_000.0).clamp(0.0, 60_000.0) as u16;
@@ -336,18 +345,21 @@ impl Metadata {
                 }
             }
 
-            out.extend_from_slice(&alt_raw.to_be_bytes());
-
-            match alt.mixing.mixing_type() {
-                0 => out.push(0u8 << 6),
-                1 => out.push(1u8 << 6),
-                2 => out.push(2u8 << 6),
+            let (mix_header, mix_coeffs) = match alt.mixing.mixing_type() {
+                0 => (0u8 << 6, [0u16; 6]),
+                1 => (1u8 << 6, [0u16; 6]),
+                2 => (2u8 << 6, [0u16; 6]),
                 3 => {
                     let coeffs = alt.mixing.raw_weights();
+                    let max_c = coeffs.iter().copied().fold(0.0f32, f32::max);
+                    if max_c <= 0.0 {
+                        return Err(at!(Error::InvalidComponentMixing));
+                    }
+                    let scale = 50_000.0 / max_c;
                     let mut raw_coeffs = [0u16; 6];
                     let mut mask = 0u8;
                     for (idx, &v) in coeffs.iter().enumerate() {
-                        let q = libm::roundf(v * 50_000.0).clamp(0.0, 50_000.0) as u16;
+                        let q = libm::roundf(v * scale).clamp(0.0, 50_000.0) as u16;
                         if q > 0 {
                             mask |= 1u8 << (5 - idx);
                             raw_coeffs[idx] = q;
@@ -356,21 +368,12 @@ impl Metadata {
                     if mask == 0 {
                         return Err(at!(Error::InvalidComponentMixing));
                     }
-                    out.push((3u8 << 6) | mask);
-                    for (idx, &q) in raw_coeffs.iter().enumerate() {
-                        if (mask >> (5 - idx)) & 1 != 0 {
-                            out.extend_from_slice(&q.to_be_bytes());
-                        }
-                    }
+                    ((3u8 << 6) | mask, raw_coeffs)
                 }
                 _ => unreachable!(),
-            }
+            };
 
-            let last_idx = (pts.len() - 1).min(31) as u8;
             let pchip = alt.curve.is_pchip();
-            let curve_byte = (last_idx << 3) | ((pchip as u8) << 2);
-            out.push(curve_byte);
-
             let mut raw_xs = Vec::with_capacity(pts.len());
             let mut raw_ys = Vec::with_capacity(pts.len());
             for p in pts {
@@ -384,20 +387,80 @@ impl Metadata {
                 raw_xs.push(raw_x);
                 raw_ys.push(raw_y);
             }
-            for raw_x in raw_xs {
-                out.extend_from_slice(&raw_x.to_be_bytes());
-            }
-            for raw_y in raw_ys {
-                out.extend_from_slice(&raw_y.to_be_bytes());
-            }
+            let mut thetas = Vec::new();
             if !pchip {
+                thetas.reserve(pts.len());
                 for p in pts {
                     let theta = libm::roundf(
                         libm::atanf(p.m) * (36_000.0 / core::f32::consts::PI) + 18_000.0,
                     )
                     .clamp(1.0, 35_999.0) as u16;
-                    out.extend_from_slice(&theta.to_be_bytes());
+                    thetas.push(theta);
                 }
+            }
+            prepared.push(PreparedAlt {
+                alt_raw,
+                mix_header,
+                mix_coeffs,
+                pchip,
+                raw_xs,
+                raw_ys,
+                thetas,
+            });
+        }
+
+        // Set wire compression flags when >= 2 alternates share mixing or curve X/PCHIP.
+        let common_mixing = prepared.len() > 1
+            && prepared[1..].iter().all(|a| {
+                a.mix_header == prepared[0].mix_header && a.mix_coeffs == prepared[0].mix_coeffs
+            });
+        let common_curve = prepared.len() > 1
+            && prepared[1..]
+                .iter()
+                .all(|a| a.pchip == prepared[0].pchip && a.raw_xs == prepared[0].raw_xs);
+
+        let num_alts = prepared.len() as u8;
+        let hdr_flags = (num_alts << 4)
+            | (self.chromaticities.mode_bits() << 2)
+            | ((common_mixing as u8) << 1)
+            | (common_curve as u8);
+        out.push(hdr_flags);
+
+        if let Some(raw_coords) = custom_chrom_raw {
+            for raw in raw_coords {
+                out.extend_from_slice(&raw.to_be_bytes());
+            }
+        }
+
+        for (a_idx, alt) in prepared.iter().enumerate() {
+            out.extend_from_slice(&alt.alt_raw.to_be_bytes());
+
+            if a_idx == 0 || !common_mixing {
+                out.push(alt.mix_header);
+                if (alt.mix_header >> 6) == 3 {
+                    let mask = alt.mix_header & 0x3F;
+                    for (idx, &q) in alt.mix_coeffs.iter().enumerate() {
+                        if (mask >> (5 - idx)) & 1 != 0 {
+                            out.extend_from_slice(&q.to_be_bytes());
+                        }
+                    }
+                }
+            }
+
+            if a_idx == 0 || !common_curve {
+                let last_idx = (alt.raw_xs.len() - 1).min(31) as u8;
+                let curve_byte = (last_idx << 3) | ((alt.pchip as u8) << 2);
+                out.push(curve_byte);
+                for &raw_x in &alt.raw_xs {
+                    out.extend_from_slice(&raw_x.to_be_bytes());
+                }
+            }
+
+            for &raw_y in &alt.raw_ys {
+                out.extend_from_slice(&raw_y.to_be_bytes());
+            }
+            for &theta in &alt.thetas {
+                out.extend_from_slice(&theta.to_be_bytes());
             }
         }
 
