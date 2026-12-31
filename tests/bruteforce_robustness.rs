@@ -56,26 +56,14 @@ fn all_tonemappers() -> Vec<(&'static str, Box<dyn ToneMap>)> {
         ));
         // Extreme steep-slope HAGC curve (M2 regression).
         let steep = GainCurve::new(vec![
-            ControlPoint {
-                x: 0.0,
-                y: 0.0,
-                m: 11_459.0,
-            },
-            ControlPoint {
-                x: 64.0,
-                y: 0.0,
-                m: 11_459.0,
-            },
+            ControlPoint::new(0.0, 0.0, 11_459.0),
+            ControlPoint::new(64.0, 0.0, 11_459.0),
         ])
         .unwrap();
         let steep_meta = Metadata::new(
             2.0,
             Chromaticities::Bt2020,
-            vec![Alternate {
-                hdr_headroom: 0.0,
-                mixing: ComponentMixing::max_rgb(),
-                curve: steep,
-            }],
+            vec![Alternate::new(0.0, ComponentMixing::max_rgb(), steep)],
         )
         .unwrap();
         list.push(("Hagc_SteepSlope", Box::new(steep_meta.compile(0.0))));

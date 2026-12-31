@@ -422,3 +422,53 @@ fn shared_fixed_byte_vectors_match_independent_expectations() {
     assert!((out[1] - 0.625).abs() < 1e-4, "out={out:?}");
     assert!((out[2] - 0.25).abs() < 1e-4, "out={out:?}");
 }
+
+#[test]
+fn near_equal_rwtmo_headroom_never_panics_in_debug() {
+    // Reproducer from lcms#29 review M4: near-equal CRWL & MDCV produces h_base ~ 1e-6,
+    // which previously collapsed synthesized RWTMO knots and tripped debug_assert.
+    let dw = DiffuseWhite::new_or_panic(1000.0);
+    for step in 0u32..80 {
+        let peak = f32::from_bits(1000.0f32.to_bits() + step);
+        let rwtmo = Rwtmo::from_nits(Nits::new_positive_or_panic(peak), dw, 0.0).unwrap();
+        let out = rwtmo.map_rgb([0.5, 0.5, 0.5]);
+        assert!(out.iter().all(|v| v.is_finite()));
+    }
+    let tiny = Metadata::reference_white_tone_map(1e-6).unwrap();
+    assert!(tiny.alternates().is_empty());
+}
+
+#[test]
+fn wire_rejects_control_point_x_quantization_collision_and_degenerate_custom_chrom() {
+    // Reproducer from lcms#29 review S6: x=1.0 and x=1.0004 both quantize to 1000 with different y.
+    let curve = GainCurve::new(vec![
+        ControlPoint::new(1.0, -0.1, 0.0),
+        ControlPoint::new(1.0004, -0.5, 0.0),
+    ])
+    .unwrap();
+    let meta = Metadata::new(
+        2.0,
+        Chromaticities::Bt2020,
+        vec![Alternate::new(0.0, ComponentMixing::max_rgb(), curve)],
+    )
+    .unwrap();
+    let err = meta.to_st2094_50_bytes().unwrap_err();
+    assert_eq!(*err.error(), Error::QuantizationCollision);
+
+    // Barely-inside white point that collapses onto the triangle edge after 1/50_000 rounding.
+    let curve_ok = GainCurve::from_pchip_points(&[(1.0, 0.0), (4.0, -2.0)]).unwrap();
+    let edge_chrom = Chromaticities::Custom([
+        0.64, 0.33, // R
+        0.30, 0.60, // G
+        0.15, 0.06, // B
+        0.30, 0.599_995, // white point barely inside R-G-B, rounds onto G vertex (0.30, 0.60)
+    ]);
+    let meta_chrom = Metadata::new(
+        2.0,
+        edge_chrom,
+        vec![Alternate::new(0.0, ComponentMixing::max_rgb(), curve_ok)],
+    )
+    .unwrap();
+    let err_chrom = meta_chrom.to_st2094_50_bytes().unwrap_err();
+    assert_eq!(*err_chrom.error(), Error::InvalidChromaticities);
+}

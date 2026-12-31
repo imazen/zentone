@@ -6,7 +6,7 @@
 # impls omitted; re-export duplicates annotated `[also: path]`.
 # DO NOT EDIT BY HAND — commit regenerated changes with the code.
 #
-# files: zentone.txt 223 lines (supported surface) | zentone.features.txt 331 added (features: avx512,bt2446a,custom-agx,experimental,hagc,jzazbz,std,tone-map-spaces) | zentone.internal.txt 40 lines (40 hidden + 0 excluded-feature)
+# files: zentone.txt 233 lines (supported surface) | zentone.features.txt 349 added (features: avx512,bt2446a,custom-agx,experimental,hagc,jzazbz,std,tone-map-spaces) | zentone.internal.txt 40 lines (40 hidden + 0 excluded-feature)
 # arch-unique surface: (none — portable on every target)
 
 ## summary
@@ -19,9 +19,9 @@
 #   struct fields                              10
 #   enum variants                              23
 #   re-exports                                  5
-#   trait roster entries (type × trait)       119
-#   auto-trait-complete types                  19
-#   auto-trait exceptions                       3
+#   trait roster entries (type × trait)       163
+#   auto-trait-complete types                  10
+#   auto-trait exceptions                      12
 #
 # per-module pub lines:
 #   (root)                          154
@@ -226,36 +226,46 @@ pub fn ToneMap::map_strip(&self, &mut [[f32; 3]])
 pub fn ToneMap::map_view_mut(&self, &mut zenpixels::pixel::view::PixelViewMut<'_>) -> core::result::Result<(), whereat::at::At<zenpixels_convert::error::ConvertError>>
 pub type Bt2390 = Bt2408
 
-## trait impls (24 types)
+## trait impls (25 types)
 
 &T: gainmap::LumaToneMap
-AgxDisplay: Clone, Copy, Debug
-AgxDisplayError: Clone, Copy, Debug, Display, Eq, Error, PartialEq
-AnchoredCurve: Clone, Copy, Debug, PartialEq, ToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
-Bt2408: Clone, Copy, Debug, ToneMap, gainmap::LumaToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
-Bt2408PipelineManaged: Clone, Copy, Debug, Default, PartialEq, zenpixels_convert::tonemap::tone_mapper::ToneMapper
-Bt2446B: Clone, Copy, Debug, ToneMap, gainmap::LumaToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
-Bt2446BPipelineManaged: Clone, Copy, Debug, Default, Eq, PartialEq, zenpixels_convert::tonemap::tone_mapper::ToneMapper
-Bt2446C: Clone, Copy, Debug, ToneMap, gainmap::LumaToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
-Bt2446CPipelineManaged: Clone, Copy, Debug, Default, PartialEq, zenpixels_convert::tonemap::tone_mapper::ToneMapper
-EetfSpace: Clone, Copy, Debug, Default, Eq, PartialEq
-FilmicSpline: Clone, Copy, Debug, ToneMap, gainmap::LumaToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
-FilmicSplineConfig: Clone, Copy, Debug, Default, PartialEq
-FilmicSplinePipelineManaged: Clone, Copy, Debug, Default, PartialEq, zenpixels_convert::tonemap::tone_mapper::ToneMapper
-Mobius: Clone, Copy, Debug, PartialEq, ToneMap, gainmap::LumaToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
-MobiusPipelineManaged: Clone, Copy, Debug, Default, PartialEq, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+AgxDisplay: Clone, Copy, Debug, Forget, Move
+AgxDisplayError: Clone, Copy, Debug, Display, Eq, Error, Forget, Move, PartialEq
+AnchoredCurve: Clone, Copy, Debug, Forget, Move, PartialEq, ToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+Bt2408: Clone, Copy, Debug, Forget, Move, ToneMap, gainmap::LumaToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+Bt2408PipelineManaged: Clone, Copy, Debug, Default, Forget, Move, PartialEq, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+Bt2446B: Clone, Copy, Debug, Forget, Move, ToneMap, gainmap::LumaToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+Bt2446BPipelineManaged: Clone, Copy, Debug, Default, Eq, Forget, Move, PartialEq, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+Bt2446C: Clone, Copy, Debug, Forget, Move, ToneMap, gainmap::LumaToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+Bt2446CPipelineManaged: Clone, Copy, Debug, Default, Forget, Move, PartialEq, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+EetfSpace: Clone, Copy, Debug, Default, Eq, Forget, Move, PartialEq
+FilmicSpline: Clone, Copy, Debug, Forget, Move, ToneMap, gainmap::LumaToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+FilmicSplineConfig: Clone, Copy, Debug, Default, Forget, Move, PartialEq
+FilmicSplinePipelineManaged: Clone, Copy, Debug, Default, Forget, Move, PartialEq, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+Mobius: Clone, Copy, Debug, Forget, Move, PartialEq, ToneMap, gainmap::LumaToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+MobiusPipelineManaged: Clone, Copy, Debug, Default, Forget, Move, PartialEq, zenpixels_convert::tonemap::tone_mapper::ToneMapper
 alloc::boxed::Box<T>: gainmap::LumaToneMap
-curves::AgxLook: Clone, Copy, Debug, Eq, PartialEq
-curves::ToneMapCurve: Clone, Copy, Debug, Eq, PartialEq, ToneMap, gainmap::LumaToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
-gainmap::LumaFn<F>: f32> gainmap::LumaToneMap
-gainmap::SplitConfig: Clone, Copy, Debug, Default, PartialEq
-gainmap::SplitStats: Clone, Copy, Debug, Default, PartialEq
-gainmap::U8GainMapSplit: Clone, Debug
+curves::AgxLook: Clone, Copy, Debug, Eq, Forget, Move, PartialEq
+curves::ToneMapCurve: Clone, Copy, Debug, Eq, Forget, Move, PartialEq, ToneMap, gainmap::LumaToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+gainmap::LumaFn<F>: Forget, Move, f32> gainmap::LumaToneMap
+gainmap::LumaGainMapSplitter<T>: Forget, Move
+gainmap::SplitConfig: Clone, Copy, Debug, Default, Forget, Move, PartialEq
+gainmap::SplitStats: Clone, Copy, Debug, Default, Forget, Move, PartialEq
+gainmap::U8GainMapSplit: Clone, Debug, Forget, Move
 zenpixels_convert::tonemap::bt2446a::Bt2446A: ToneMap, gainmap::LumaToneMap
 
 ## auto traits
 
-19 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+10 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+AgxDisplay: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
+AnchoredCurve: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
+Bt2408: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
+Bt2408PipelineManaged: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
+Bt2446B: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
+Bt2446C: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
+FilmicSpline: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
+FilmicSplinePipelineManaged: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
+Mobius: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
 gainmap::LumaFn<F>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
 gainmap::LumaGainMapSplitter<T>: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
-gainmap::U8GainMapSplit: !RefUnwindSafe !UnwindSafe
+gainmap::U8GainMapSplit: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe

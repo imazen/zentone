@@ -11,21 +11,22 @@
 #
 #   pub modules                                 5
 #   pub types (struct/enum/trait/alias)        35
-#   pub consts/statics                         71
+#   pub consts/statics                         73
 #   free functions                             21
 #   inherent methods                           79
 #   struct fields                              62
 #   enum variants                              41
-#   trait roster entries (type × trait)       129
-#   auto-trait-complete types                  32
+#   trait roster entries (type × trait)       193
+#   auto-trait-complete types                  17
+#   auto-trait exceptions                      15
 #
 # per-module pub lines:
-#   (root)                           45
+#   (root)                           47
 #   curves                            1
 #   experimental                    207
 #   hagc                             61
 
-## items (297 lines)
+## items (299 lines)
 
 pub curves::AgxLook::Custom(AgxCustomLook)
 pub mod experimental
@@ -246,10 +247,11 @@ pub hagc::Error::UnrepresentableGainSign
 pub hagc::Error::UnrepresentableGainSign::alternate: usize
 pub hagc::Error::UnrepresentableGainSign::index: usize
 pub hagc::Error::UnsupportedVersion(u8)
-pub struct hagc::Alternate
+#[non_exhaustive] pub struct hagc::Alternate
 pub hagc::Alternate::curve: hagc::GainCurve
 pub hagc::Alternate::hdr_headroom: f32
 pub hagc::Alternate::mixing: hagc::ComponentMixing
+pub const fn hagc::Alternate::new(f32, hagc::ComponentMixing, hagc::GainCurve) -> Self
 pub struct hagc::ComponentMixing
 pub fn hagc::ComponentMixing::custom(f32, f32, f32, f32, f32, f32) -> core::result::Result<Self, whereat::at::At<hagc::Error>>
 pub const fn hagc::ComponentMixing::is_achromatic(&self) -> bool
@@ -259,10 +261,11 @@ pub const fn hagc::ComponentMixing::mixing_type(&self) -> u8
 pub const fn hagc::ComponentMixing::normalized_weights(&self) -> [f32; 6]
 pub const fn hagc::ComponentMixing::per_component() -> Self
 pub const fn hagc::ComponentMixing::raw_weights(&self) -> [f32; 6]
-pub struct hagc::ControlPoint
+#[non_exhaustive] pub struct hagc::ControlPoint
 pub hagc::ControlPoint::m: f32
 pub hagc::ControlPoint::x: f32
 pub hagc::ControlPoint::y: f32
+pub const fn hagc::ControlPoint::new(f32, f32, f32) -> Self
 pub struct hagc::GainCurve
 pub fn hagc::GainCurve::eval(&self, f32) -> f32
 pub fn hagc::GainCurve::from_pchip_points(&[(f32, f32)]) -> core::result::Result<Self, whereat::at::At<hagc::Error>>
@@ -325,42 +328,58 @@ pub const fn AgxCustomLook::saturation(&self) -> [f32; 3]
 pub const fn AgxCustomLook::slope(&self) -> [f32; 3]
 pub fn AgxCustomLook::with_exposure_ev(self, f32) -> core::result::Result<Self, whereat::at::At<AgxLookError>>
 
-## trait impls (33 types)
+## trait impls (34 types)
 
-AgxCustomLook: Clone, Copy, Debug, Default, Eq, PartialEq
-AgxLookError: Clone, Copy, Debug, Display, Eq, Error, PartialEq
-ToneMapSpace: Clone, Copy, Debug, Default, Eq, PartialEq
-experimental::Aces2Config: Clone, Copy, Debug, Default, PartialEq
-experimental::Aces2DisplayEncoding: Clone, Copy, Debug, Default, PartialEq
-experimental::Aces2DisplayTransform: Clone, Debug, ToneMap
-experimental::Aces2OutputTransform: Clone, Debug, ToneMap
-experimental::AdaptiveTonemapper: Clone, Debug, ToneMap
-experimental::Chromaticities: Clone, Copy, Debug, PartialEq
-experimental::DisplayEotf: Clone, Copy, Debug, Eq, PartialEq
-experimental::Error: Clone, Debug, Display, Eq, Error, PartialEq
-experimental::FitConfig: Clone, Debug, Default
-experimental::FitStats: Clone, Debug, Default
+AgxCustomLook: Clone, Copy, Debug, Default, Eq, Forget, Move, PartialEq
+AgxLookError: Clone, Copy, Debug, Display, Eq, Error, Forget, Move, PartialEq
+ToneMapSpace: Clone, Copy, Debug, Default, Eq, Forget, Move, PartialEq
+experimental::Aces2Config: Clone, Copy, Debug, Default, Forget, Move, PartialEq
+experimental::Aces2DisplayEncoding: Clone, Copy, Debug, Default, Forget, Move, PartialEq
+experimental::Aces2DisplayTransform: Clone, Debug, Forget, Move, ToneMap
+experimental::Aces2OutputTransform: Clone, Debug, Forget, Move, ToneMap
+experimental::AdaptiveTonemapper: Clone, Debug, Forget, Move, ToneMap
+experimental::Chromaticities: Clone, Copy, Debug, Forget, Move, PartialEq
+experimental::DisplayEotf: Clone, Copy, Debug, Eq, Forget, Move, PartialEq
+experimental::Error: Clone, Debug, Display, Eq, Error, Forget, Move, PartialEq
+experimental::FitConfig: Clone, Debug, Default, Forget, Move
+experimental::FitStats: Clone, Debug, Default, Forget, Move
 experimental::ProfileLuminance<'_>: ToneMap
-experimental::ProfileLuminance<'a>: Clone, Copy, Debug
+experimental::ProfileLuminance<'a>: Clone, Copy, Debug, Forget, Move
 experimental::ProfilePerChannel<'_>: ToneMap
-experimental::ProfilePerChannel<'a>: Clone, Copy, Debug
-experimental::ProfileToneCurve: Clone, Debug
-experimental::StreamingTonemapConfig: Clone, Debug, Default
-experimental::aces_encodings::AscCdl: Clone, Copy, Debug, Default, PartialEq
-experimental::aces_encodings::ReferenceGamutCompression: Clone, Copy, Debug, Default, PartialEq
-experimental::detect::DetectedCurve: Clone, Debug
-experimental::detect::DetectedParams: Clone, Debug
-hagc::Alternate: Clone, Debug, PartialEq
-hagc::Chromaticities: Clone, Copy, Debug, PartialEq
-hagc::ComponentMixing: Clone, Copy, Debug, PartialEq
-hagc::ControlPoint: Clone, Copy, Debug, PartialEq
-hagc::Error: Clone, Copy, Debug, Display, Eq, Error, PartialEq
-hagc::GainCurve: Clone, Debug, PartialEq
-hagc::HagcToneMap: Clone, Debug, ToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
-hagc::Metadata: Clone, Debug, PartialEq, zenpixels_convert::tonemap::tone_mapper::ToneMapper
-hagc::Rwtmo: Clone, Debug, ToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
-hagc::RwtmoPipelineManaged: Clone, Copy, Debug, Default, PartialEq, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+experimental::ProfilePerChannel<'a>: Clone, Copy, Debug, Forget, Move
+experimental::ProfileToneCurve: Clone, Debug, Forget, Move
+experimental::StreamingTonemapConfig: Clone, Debug, Default, Forget, Move
+experimental::StreamingTonemapper: Forget, Move
+experimental::aces_encodings::AscCdl: Clone, Copy, Debug, Default, Forget, Move, PartialEq
+experimental::aces_encodings::ReferenceGamutCompression: Clone, Copy, Debug, Default, Forget, Move, PartialEq
+experimental::detect::DetectedCurve: Clone, Debug, Forget, Move
+experimental::detect::DetectedParams: Clone, Debug, Forget, Move
+hagc::Alternate: Clone, Debug, Forget, Move, PartialEq
+hagc::Chromaticities: Clone, Copy, Debug, Forget, Move, PartialEq
+hagc::ComponentMixing: Clone, Copy, Debug, Forget, Move, PartialEq
+hagc::ControlPoint: Clone, Copy, Debug, Forget, Move, PartialEq
+hagc::Error: Clone, Copy, Debug, Display, Eq, Error, Forget, Move, PartialEq
+hagc::GainCurve: Clone, Debug, Forget, Move, PartialEq
+hagc::HagcToneMap: Clone, Debug, Forget, Move, ToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+hagc::Metadata: Clone, Debug, Forget, Move, PartialEq, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+hagc::Rwtmo: Clone, Debug, Forget, Move, ToneMap, zenpixels_convert::tonemap::tone_mapper::ToneMapper
+hagc::RwtmoPipelineManaged: Clone, Copy, Debug, Default, Forget, Move, PartialEq, zenpixels_convert::tonemap::tone_mapper::ToneMapper
 
 ## auto traits
 
-32 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+17 types implement all of: Freeze, RefUnwindSafe, Send, Sync, Unpin, UnwindSafe
+experimental::Aces2DisplayTransform: !Freeze !Send !Sync !Unpin !UnwindSafe
+experimental::Aces2OutputTransform: !Freeze !Send !Sync !Unpin !UnwindSafe
+experimental::AdaptiveTonemapper: !Freeze !Send !Sync !Unpin !UnwindSafe
+experimental::Error: !Freeze !Send !Unpin !UnwindSafe
+experimental::ProfileLuminance<'a>: !Freeze !Send !Sync !Unpin !UnwindSafe
+experimental::ProfilePerChannel<'a>: !Freeze !Send !Sync !Unpin !UnwindSafe
+experimental::ProfileToneCurve: !Freeze !Send !Sync !Unpin !UnwindSafe
+experimental::StreamingTonemapper: !Freeze !Send !Sync !Unpin !UnwindSafe
+experimental::detect::DetectedCurve: !Freeze !Send !Unpin !UnwindSafe
+hagc::Alternate: !Freeze !Send !Sync !Unpin !UnwindSafe
+hagc::GainCurve: !Freeze !Send !Sync !Unpin !UnwindSafe
+hagc::HagcToneMap: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
+hagc::Metadata: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
+hagc::Rwtmo: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
+hagc::RwtmoPipelineManaged: !Freeze !RefUnwindSafe !Send !Sync !Unpin !UnwindSafe
