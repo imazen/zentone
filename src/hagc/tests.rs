@@ -308,7 +308,8 @@ fn m5_normative_validation_and_fallible_serialization() {
         Error::QuantizationCollision
     );
 
-    // All-zero quantized custom mixing rejected on serialization.
+    // Small custom mixing weight is max-normalized before 1/50_000 wire quantization
+    // (preserving full 16-bit precision instead of rounding to 0).
     let tiny_weight = Metadata::new(
         2.0,
         Chromaticities::Bt2020,
@@ -319,9 +320,11 @@ fn m5_normative_validation_and_fallible_serialization() {
         }],
     )
     .unwrap();
+    let tiny_rt =
+        Metadata::from_st2094_50_bytes(&tiny_weight.to_st2094_50_bytes().unwrap()).unwrap();
     assert_eq!(
-        *tiny_weight.to_st2094_50_bytes().unwrap_err().error(),
-        Error::InvalidComponentMixing
+        tiny_rt.alternates()[0].mixing.normalized_weights(),
+        [1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
     );
 
     // S3: 256 alternates reports TooManyAlternates(256), never truncated u8(0).
@@ -471,4 +474,72 @@ fn wire_rejects_control_point_x_quantization_collision_and_degenerate_custom_chr
     .unwrap();
     let err_chrom = meta_chrom.to_st2094_50_bytes().unwrap_err();
     assert_eq!(*err_chrom.error(), Error::InvalidChromaticities);
+}
+
+#[test]
+fn wire_compresses_common_mixing_and_curve_params() {
+    // 3 alternates sharing mixing AND (pchip, x) -> sets both bits (0x03) and saves 16 bytes (37 vs 53).
+    let shared = Metadata::new(
+        2.0,
+        Chromaticities::Bt2020,
+        vec![
+            Alternate::new(
+                0.0,
+                ComponentMixing::max_rgb(),
+                GainCurve::from_pchip_points(&[(0.0, 0.0), (1.0, -0.3), (4.0, -2.0)]).unwrap(),
+            ),
+            Alternate::new(
+                1.0,
+                ComponentMixing::max_rgb(),
+                GainCurve::from_pchip_points(&[(0.0, 0.0), (1.0, -0.1), (4.0, -1.0)]).unwrap(),
+            ),
+            Alternate::new(
+                3.5,
+                ComponentMixing::max_rgb(),
+                GainCurve::from_pchip_points(&[(0.0, 0.0), (1.0, 0.4), (4.0, 1.2)]).unwrap(),
+            ),
+        ],
+    )
+    .unwrap();
+    let bytes = shared.to_st2094_50_bytes().unwrap();
+    assert_eq!(
+        bytes[4] & 0x03,
+        0x03,
+        "expected common_mixing | common_curve"
+    );
+    assert_eq!(bytes.len(), 37);
+    let rt = Metadata::from_st2094_50_bytes(&bytes).unwrap();
+    assert_eq!(rt.alternates().len(), 3);
+    for target in [0.0, 0.5, 1.5, 2.75] {
+        assert_eq!(
+            shared.compile(target).map_rgb([3.0, 1.5, 0.5]),
+            rt.compile(target).map_rgb([3.0, 1.5, 0.5])
+        );
+    }
+
+    // Proportional custom weights compress via common_mixing (bit 1) even when curve X differs (bit 0 = 0).
+    let prop = Metadata::new(
+        2.0,
+        Chromaticities::DisplayP3,
+        vec![
+            Alternate::new(
+                0.0,
+                ComponentMixing::custom(0.2, 0.4, 0.0, 0.0, 0.0, 0.0).unwrap(),
+                GainCurve::from_pchip_points(&[(0.0, 0.0), (4.0, -2.0)]).unwrap(),
+            ),
+            Alternate::new(
+                1.0,
+                ComponentMixing::custom(0.5, 1.0, 0.0, 0.0, 0.0, 0.0).unwrap(),
+                GainCurve::from_pchip_points(&[(0.0, 0.0), (2.0, -0.5), (4.0, -1.0)]).unwrap(),
+            ),
+        ],
+    )
+    .unwrap();
+    let pbytes = prop.to_st2094_50_bytes().unwrap();
+    assert_eq!(pbytes[4] & 0x03, 0x02, "expected common_mixing only");
+    let prt = Metadata::from_st2094_50_bytes(&pbytes).unwrap();
+    assert_eq!(
+        prt.alternates()[0].mixing.normalized_weights(),
+        prt.alternates()[1].mixing.normalized_weights()
+    );
 }
